@@ -18,8 +18,22 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: Prepare the Android tools
-        uses: android-actions/setup-android@v3
+      # The runner already has the Android SDK on disk; we only add the pieces this app needs.
+      # (android-actions/setup-android@v3 is not used: it asks for an SDK package called "tools",
+      #  which Google has removed, so that action fails before Gradle even starts.)
+      - name: Install the Android SDK packages this app needs
+        run: |
+          set -e
+          SDKM="$(command -v sdkmanager || true)"
+          if [ -z "$SDKM" ]; then
+            SDKM="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1)"
+          fi
+          echo "Using sdkmanager: $SDKM"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" --sdk_root="${ANDROID_HOME:-/usr/local/lib/android/sdk}" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
       - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
