@@ -29,6 +29,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 sealed class Screen {
     data object Menu : Screen()
@@ -43,6 +44,8 @@ sealed class Screen {
     data object Settings : Screen()
 }
 
+data class FailedImage(val name: String, val uri: Uri)
+
 data class BulkState(
     val total: Int = 0,
     val done: Int = 0,
@@ -50,7 +53,7 @@ data class BulkState(
     val updated: Int = 0,
     val noInfo: Int = 0,
     val failed: Int = 0,
-    val failedNames: List<String> = emptyList(),
+    val failedItems: List<FailedImage> = emptyList(),
     val running: Boolean = false,
     val finished: Boolean = false
 )
@@ -86,6 +89,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun goBack() {
         screen = if (screen is Screen.Detail) Screen.Saved else Screen.Menu
+    }
+
+    /** Set just before opening a blank record, so Detail can start with a helpful note. */
+    var pendingNotes: String? = null
+        private set
+
+    /** Reads and clears the note set above. Call this once when a new (blank) record screen opens. */
+    fun takePendingNotes(): String {
+        val n = pendingNotes ?: ""
+        pendingNotes = null
+        return n
+    }
+
+    /** Opens a blank record for the user to fill in by hand, noting which picture it came from. */
+    fun openManualAddFor(imageName: String) {
+        pendingNotes = "From screenshot: $imageName"
+        screen = Screen.Detail(UUID.randomUUID().toString())
     }
 
     /* ---------------- settings ---------------- */
@@ -233,7 +253,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     } catch (e: Throwable) {
                         s = s.copy(
                             failed = s.failed + 1,
-                            failedNames = (s.failedNames + displayName(uri)).takeLast(200)
+                            failedItems = (s.failedItems + FailedImage(displayName(uri), uri)).takeLast(200)
                         )
                     }
                     s = s.copy(done = index + 1)

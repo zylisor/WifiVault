@@ -1,5 +1,6 @@
 package com.wifivault.app.ui
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -22,6 +24,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.wifivault.app.FailedImage
 import com.wifivault.app.MainViewModel
 import kotlinx.coroutines.launch
 
@@ -63,9 +66,11 @@ fun OcrScreen(vm: MainViewModel) {
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                "Pick screenshots of a WPS app, Termux, Notes or Wi-Fi settings. If a picture holds a Wi-Fi QR code " +
-                    "it is used; otherwise the text in the picture is read. Images are processed one at a time " +
-                    "and saved every 25 images. Keep the app open while it runs.",
+                "Pick screenshots of your own Wi-Fi settings, router label, or Notes app. If a picture holds " +
+                    "a Wi-Fi QR code it is used; otherwise the plain SSID / PASS / WPS / MAC text in the " +
+                    "picture is read. Images are processed one at a time and saved every 25 images. Keep the " +
+                    "app open while it runs. You can also share pictures here directly from Google Photos, " +
+                    "Gallery or Files using the Share button in those apps.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Text(
@@ -103,12 +108,39 @@ fun OcrScreen(vm: MainViewModel) {
                 if (bulk.running) {
                     OutlinedButton(onClick = { vm.stopBulk() }) { Text("Stop") }
                 }
-                if (bulk.failedNames.isNotEmpty()) {
-                    Text("Images that failed:", style = MaterialTheme.typography.titleSmall)
-                    for (name in bulk.failedNames) {
-                        Text(name, style = MaterialTheme.typography.bodySmall)
+                if (bulk.failedItems.isNotEmpty()) {
+                    Text(
+                        "These pictures could not be read automatically. Open one to look at it, " +
+                            "then add the Wi-Fi details yourself.",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    for (item in bulk.failedItems) {
+                        FailedImageRow(vm = vm, item = item)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FailedImageRow(vm: MainViewModel, item: FailedImage) {
+    val context = LocalContext.current
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(item.name, style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    try {
+                        val intent = Intent(Intent.ACTION_VIEW)
+                        intent.setDataAndType(item.uri, "image/*")
+                        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        context.startActivity(intent)
+                    } catch (e: Exception) {
+                        showToast(context, "Could not open this picture. It may no longer be available.")
+                    }
+                }) { Text("View picture") }
+                Button(onClick = { vm.openManualAddFor(item.name) }) { Text("Add manually") }
             }
         }
     }

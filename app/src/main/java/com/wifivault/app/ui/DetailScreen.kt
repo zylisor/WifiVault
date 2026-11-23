@@ -57,7 +57,7 @@ fun DetailScreen(vm: MainViewModel, id: String) {
     var pass by remember(id) { mutableStateOf(existing?.pass ?: "") }
     var wps by remember(id) { mutableStateOf(existing?.wps ?: "") }
     var mac by remember(id) { mutableStateOf(existing?.mac ?: "") }
-    var notes by remember(id) { mutableStateOf(existing?.notes ?: "") }
+    var notes by remember(id) { mutableStateOf(existing?.notes ?: vm.takePendingNotes()) }
     var favorite by remember(id) { mutableStateOf(existing?.favorite ?: false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
