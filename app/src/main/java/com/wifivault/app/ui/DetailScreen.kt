@@ -11,7 +11,10 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,10 +39,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.core.Fields
@@ -94,15 +103,70 @@ fun DetailScreen(vm: MainViewModel, id: String) {
                 val uri = pictureUri!!
                 val picture = remember(uri) { decodePicture(context, uri) }
                 Text("Picture being added by hand", style = MaterialTheme.typography.titleSmall)
+                var zoom by remember(uri) { mutableStateOf(1f) }
+                var shift by remember(uri) { mutableStateOf(Offset.Zero) }
+                var boxSize by remember(uri) { mutableStateOf(IntSize.Zero) }
                 if (picture != null) {
-                    Image(
-                        bitmap = picture,
-                        contentDescription = "The picture this record is being added from",
-                        contentScale = ContentScale.Fit,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp)
+                            .clipToBounds()
+                            .onSizeChanged { boxSize = it }
+                            .pointerInput(uri) {
+                                // Two fingers zoom and drag the picture; one finger still scrolls the form.
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val fingers = event.changes.filter { it.pressed }
+                                        if (fingers.size >= 2) {
+                                            val next = (zoom * event.calculateZoom()).coerceIn(1f, 6f)
+                                            val pan = event.calculatePan()
+                                            val maxX = boxSize.width * (next - 1f) / 2f
+                                            val maxY = boxSize.height * (next - 1f) / 2f
+                                            zoom = next
+                                            shift = if (next <= 1f) {
+                                                Offset.Zero
+                                            } else {
+                                                Offset(
+                                                    (shift.x + pan.x).coerceIn(-maxX, maxX),
+                                                    (shift.y + pan.y).coerceIn(-maxY, maxY)
+                                                )
+                                            }
+                                            fingers.forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        Image(
+                            bitmap = picture,
+                            contentDescription = "The picture this record is being added from",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
+                                .graphicsLayer {
+                                    scaleX = zoom
+                                    scaleY = zoom
+                                    translationX = shift.x
+                                    translationY = shift.y
+                                }
+                        )
+                    }
+                    Text(
+                        if (zoom > 1f) {
+                            "Zoomed ${"%.1f".format(zoom)}x. Drag with two fingers to move around."
+                        } else {
+                            "Pinch the picture with two fingers to zoom in on the details."
+                        },
+                        style = MaterialTheme.typography.bodySmall
                     )
+                    if (zoom > 1f) {
+                        TextButton(onClick = {
+                            zoom = 1f
+                            shift = Offset.Zero
+                        }) { Text("Reset zoom") }
+                    }
                 } else {
                     Text(
                         "This picture cannot be shown here. Use Open full picture below.",
