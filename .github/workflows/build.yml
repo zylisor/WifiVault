@@ -16,8 +16,10 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-      - name: Prepare the Android tools
+      - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'tools platform-tools'
       - name: Install Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
