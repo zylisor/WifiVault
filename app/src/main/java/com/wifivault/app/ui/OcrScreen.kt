@@ -167,7 +167,7 @@ private fun FailedImageRow(vm: MainViewModel, item: FailedImage) {
                         showToast(context, "Could not open this picture. It may no longer be available.")
                     }
                 }) { Text("View picture") }
-                Button(onClick = { vm.openManualAddFor(item.name) }) { Text("Add manually") }
+                Button(onClick = { vm.openManualAddFor(item) }) { Text("Add manually") }
             }
         }
     }

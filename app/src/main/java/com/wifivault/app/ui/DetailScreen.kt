@@ -2,7 +2,9 @@ package com.wifivault.app.ui
 
 import android.app.Activity
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.net.Uri
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.provider.Settings
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -33,7 +36,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
@@ -58,6 +63,8 @@ fun DetailScreen(vm: MainViewModel, id: String) {
     var wps by remember(id) { mutableStateOf(existing?.wps ?: "") }
     var mac by remember(id) { mutableStateOf(existing?.mac ?: "") }
     var notes by remember(id) { mutableStateOf(existing?.notes ?: vm.takePendingNotes()) }
+    // The picture this blank record was opened from, so its details can be read off it.
+    val pictureUri by remember(id) { mutableStateOf(vm.takePendingImage()) }
     var favorite by remember(id) { mutableStateOf(existing?.favorite ?: false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
@@ -83,6 +90,43 @@ fun DetailScreen(vm: MainViewModel, id: String) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (pictureUri != null) {
+                val uri = pictureUri!!
+                val picture = remember(uri) { decodePicture(context, uri) }
+                Text("Picture being added by hand", style = MaterialTheme.typography.titleSmall)
+                if (picture != null) {
+                    Image(
+                        bitmap = picture,
+                        contentDescription = "The picture this record is being added from",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                    )
+                } else {
+                    Text(
+                        "This picture cannot be shown here. Use Open full picture below.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(uri, "image/*")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            context.startActivity(intent)
+                        } catch (e: Exception) {
+                            showToast(context, "Could not open this picture. It may no longer be available.")
+                        }
+                    }
+                ) { Text("Open full picture") }
+                Text(
+                    "Read the details from the picture, then type them below.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
             OutlinedTextField(
                 value = ssid, onValueChange = { ssid = it },
                 label = { Text("SSID (network name)") },
@@ -254,3 +298,25 @@ fun DetailScreen(vm: MainViewModel, id: String) {
         )
     }
 }
+
+/** Loads the picture, scaled down so a large screenshot does not use much memory. */
+private fun decodePicture(context: android.content.Context, uri: Uri): ImageBitmap? = try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+        null
+    } else {
+        var sample = 1
+        while (bounds.outWidth / sample > MAX_PICTURE_SIDE || bounds.outHeight / sample > MAX_PICTURE_SIDE) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, options)?.asImageBitmap()
+        }
+    }
+} catch (e: Exception) {
+    null
+}
+
+private const val MAX_PICTURE_SIDE = 1600

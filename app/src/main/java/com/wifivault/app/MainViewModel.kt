@@ -103,9 +103,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return n
     }
 
-    /** Opens a blank record for the user to fill in by hand, noting which picture it came from. */
-    fun openManualAddFor(imageName: String) {
-        pendingNotes = "From screenshot: $imageName"
+    /** Set just before opening a blank record, so Detail can show the picture that was read. */
+    var pendingImage: Uri? = null
+        private set
+
+    /** Reads and clears the picture set above. Call this once when a new (blank) record screen opens. */
+    fun takePendingImage(): Uri? {
+        val u = pendingImage
+        pendingImage = null
+        return u
+    }
+
+    /**
+     * Opens a blank record for the user to fill in by hand, showing the picture it came from so
+     * the details can be read off the picture and typed in.
+     */
+    fun openManualAddFor(image: FailedImage) {
+        pendingNotes = "From screenshot: ${image.name}"
+        pendingImage = image.uri
         screen = Screen.Detail(UUID.randomUUID().toString())
     }
 
