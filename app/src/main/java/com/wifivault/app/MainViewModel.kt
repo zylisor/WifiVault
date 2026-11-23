@@ -53,6 +53,7 @@ data class BulkState(
     val updated: Int = 0,
     val noInfo: Int = 0,
     val failed: Int = 0,
+    val noInfoItems: List<FailedImage> = emptyList(),
     val failedItems: List<FailedImage> = emptyList(),
     val running: Boolean = false,
     val finished: Boolean = false
@@ -243,7 +244,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     try {
                         val result = reader.readWifi(uri)
                         if (result.records.isEmpty()) {
-                            s = s.copy(noInfo = s.noInfo + 1)
+                            s = s.copy(
+                                noInfo = s.noInfo + 1,
+                                noInfoItems = s.noInfoItems + FailedImage(displayName(uri), uri)
+                            )
                         } else {
                             val counts = addIncoming(result.records, persistNow = false)
                             s = s.copy(added = s.added + counts.first, updated = s.updated + counts.second)
@@ -253,7 +257,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     } catch (e: Throwable) {
                         s = s.copy(
                             failed = s.failed + 1,
-                            failedItems = (s.failedItems + FailedImage(displayName(uri), uri)).takeLast(200)
+                            failedItems = s.failedItems + FailedImage(displayName(uri), uri)
                         )
                     }
                     s = s.copy(done = index + 1)

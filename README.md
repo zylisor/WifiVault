@@ -50,6 +50,8 @@ appends the new source and refreshes the time.
 * A bulk import runs while the app is open (screen kept awake). Records are saved every 25 images.
 * Non-Wi-Fi QR codes are shown with a Copy button and are never stored.
 * The INTERNET permission is explicitly removed in the manifest in case a library tries to add it.
+* Share-to-app: pictures shared from Google Photos / Gallery / Files (Share button -> Wi-Fi Vault) are read the same way as OCR import.
+* Pictures the OCR step could not read are kept in a "Failed" list with a View picture button and an Add manually button, which opens a blank record noting which picture it came from.
 
 ## Checklist: feature -> file
 

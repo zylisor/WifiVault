@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -108,16 +109,42 @@ fun OcrScreen(vm: MainViewModel) {
                 if (bulk.running) {
                     OutlinedButton(onClick = { vm.stopBulk() }) { Text("Stop") }
                 }
-                if (bulk.failedItems.isNotEmpty()) {
-                    Text(
-                        "These pictures could not be read automatically. Open one to look at it, " +
-                            "then add the Wi-Fi details yourself.",
-                        style = MaterialTheme.typography.titleSmall
+
+                if (bulk.noInfoItems.isNotEmpty()) {
+                    ReviewSection(
+                        vm = vm,
+                        title = "No Wi-Fi info was found in these pictures (${bulk.noInfoItems.size})",
+                        hint = "The picture opened fine, but no SSID, password, WPS or MAC text was recognized. " +
+                            "Open it to look, then add the details yourself if you can read them.",
+                        items = bulk.noInfoItems
                     )
-                    for (item in bulk.failedItems) {
-                        FailedImageRow(vm = vm, item = item)
-                    }
                 }
+                if (bulk.failedItems.isNotEmpty()) {
+                    ReviewSection(
+                        vm = vm,
+                        title = "These pictures could not be opened or read (${bulk.failedItems.size})",
+                        hint = "Something went wrong while reading the picture itself.",
+                        items = bulk.failedItems
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewSection(vm: MainViewModel, title: String, hint: String, items: List<FailedImage>) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Text(hint, style = MaterialTheme.typography.bodySmall)
+        Column(
+            modifier = Modifier
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            for (item in items) {
+                FailedImageRow(vm = vm, item = item)
             }
         }
     }

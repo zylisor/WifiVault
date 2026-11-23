@@ -2,6 +2,8 @@ package com.wifivault.app.ui
 
 import android.content.Intent
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
@@ -21,14 +24,23 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
+import com.wifivault.app.core.Sources
+import com.wifivault.app.data.BackupEntry
+import com.wifivault.app.data.BackupManager
+import com.wifivault.app.data.FileIo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 7.10  An honest screen: Android does not let apps read saved Wi-Fi passwords. */
 @Composable
@@ -88,6 +100,37 @@ fun SettingsScreen(vm: MainViewModel) {
     val records by vm.records.collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // Automatic backup: folder, frequency, and the list of backups already in that folder.
+    var folderVersion by remember { mutableIntStateOf(0) }
+    val folderLabel = remember(folderVersion) { BackupManager.folderName(context) ?: "Not chosen yet" }
+    var frequency by remember { mutableIntStateOf(BackupManager.getFrequencyHours(context)) }
+    var backups by remember { mutableStateOf<List<BackupEntry>>(emptyList()) }
+    var backupBusy by remember { mutableStateOf(false) }
+    var lastBackupLabel by remember(folderVersion) {
+        val t = BackupManager.lastBackupTime(context)
+        mutableStateOf(if (t > 0) "Last backup: ${formatTime(t)}" else "No backup has been made yet.")
+    }
+
+    fun refreshBackups() {
+        scope.launch {
+            val list = withContext(Dispatchers.IO) { BackupManager.listBackups(context) }
+            backups = list
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(folderVersion) { refreshBackups() }
+
+    val folderLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            BackupManager.setFolder(context, uri)
+            folderVersion++
+            showToast(context, "Backup folder set.")
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Header("Settings") { vm.goBack() }
@@ -118,6 +161,69 @@ fun SettingsScreen(vm: MainViewModel) {
                 }
                 Switch(checked = fill, onCheckedChange = { vm.setFillMissingWps(it) })
             }
+
+            Text("Automatic backup", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Choose a folder, and Wi-Fi Vault will save a backup text file there on its own. " +
+                    "Only the newest ${BackupManager.KEEP} backups are kept; the oldest one is deleted " +
+                    "automatically when a new one is made. Android may delay this a little to save battery, " +
+                    "especially in a battery-saving mode.",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text("Folder: $folderLabel")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = { folderLauncher.launch(null) }) {
+                    Text(if (folderLabel == "Not chosen yet") "Choose folder" else "Change folder")
+                }
+                Button(
+                    enabled = folderLabel != "Not chosen yet" && !backupBusy,
+                    onClick = {
+                        backupBusy = true
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { BackupManager.runBackupNow(context) }
+                            backupBusy = false
+                            folderVersion++
+                            showToast(
+                                context,
+                                if (ok) "Backup saved." else "Could not save a backup. Check the folder."
+                            )
+                        }
+                    }
+                ) { Text("Back up now") }
+            }
+
+            Text("How often", style = MaterialTheme.typography.titleSmall)
+            FrequencyOption("Off", 0, frequency) {
+                frequency = 0
+                BackupManager.setFrequencyHours(context, 0)
+            }
+            FrequencyOption("Every 12 hours", 12, frequency) {
+                frequency = 12
+                BackupManager.setFrequencyHours(context, 12)
+            }
+            FrequencyOption("Every 24 hours", 24, frequency) {
+                frequency = 24
+                BackupManager.setFrequencyHours(context, 24)
+            }
+            Text(lastBackupLabel, style = MaterialTheme.typography.bodySmall)
+
+            Text("Restore from a backup", style = MaterialTheme.typography.titleMedium)
+            if (folderLabel == "Not chosen yet") {
+                Text(
+                    "Choose a backup folder above first.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else if (backups.isEmpty()) {
+                Text(
+                    "No backup files were found in that folder yet.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            } else {
+                for (entry in backups) {
+                    BackupRow(vm = vm, entry = entry)
+                }
+            }
+            OutlinedButton(onClick = { refreshBackups() }) { Text("Refresh this list") }
 
             Text("Delete all records", style = MaterialTheme.typography.titleMedium)
             Text(
@@ -168,5 +274,47 @@ private fun ThemeOption(label: String, value: String, current: String, onSelect:
     ) {
         RadioButton(selected = current == value, onClick = onSelect)
         Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+@Composable
+private fun FrequencyOption(label: String, value: Int, current: Int, onSelect: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        RadioButton(selected = current == value, onClick = onSelect)
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
+}
+
+/** One backup file, with a button to restore it into the vault. */
+@Composable
+private fun BackupRow(vm: MainViewModel, entry: BackupEntry) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(entry.name, style = MaterialTheme.typography.bodyMedium)
+            Text(formatTime(entry.modified), style = MaterialTheme.typography.bodySmall)
+            Button(
+                enabled = !busy,
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        val text = withContext(Dispatchers.IO) { FileIo.readText(context, entry.uri) }
+                        busy = false
+                        if (text == null) {
+                            showToast(context, "Could not read this backup file.")
+                        } else {
+                            val result = vm.importText(text, Sources.NOTE)
+                            showToast(context, "${result.added} new, ${result.updated} updated")
+                        }
+                    }
+                }
+            ) { Text("Restore this backup") }
+        }
     }
 }

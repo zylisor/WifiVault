@@ -17,8 +17,15 @@ android {
         applicationId = "com.wifivault.app"
         minSdk = appMinSdk
         targetSdk = appTargetSdk
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+
+        // CameraX / ML Kit ship a separate native library copy for each phone processor type.
+        // Real phones use armeabi-v7a or arm64-v8a; x86 and x86_64 are only for computer
+        // emulators, so dropping them shrinks the APK with no effect on any real phone.
+        ndk {
+            abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a"))
+        }
     }
 
     buildTypes {
@@ -76,6 +83,9 @@ dependencies {
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.9.0")
+
+    // Lets the app run the automatic backup on a schedule, even if the app is closed.
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     testImplementation("junit:junit:4.13.2")
 }

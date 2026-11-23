@@ -24,6 +24,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
+import com.wifivault.app.data.BackupManager
 import com.wifivault.app.ui.CopyAllScreen
 import com.wifivault.app.ui.DetailScreen
 import com.wifivault.app.ui.MenuScreen
@@ -47,6 +48,8 @@ class MainActivity : ComponentActivity() {
             WifiVaultApp(vm = vm, activity = this)
         }
         handleShareIntent(intent)
+        // Make sure the automatic backup is still scheduled the way Settings says it should be.
+        BackupManager.scheduleOrCancel(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {
