@@ -7,3 +7,6 @@ captures/
 .externalNativeBuild/
 .cxx/
 *.apk
+
+# The signing key stays out of git (CI gets it from repository secrets).
+.signing/

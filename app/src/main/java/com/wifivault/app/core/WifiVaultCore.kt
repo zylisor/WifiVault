@@ -134,6 +134,99 @@ object Fields {
 }
 
 /* ------------------------------------------------------------------ */
+/* Scan / router labels: MAC, WPS PIN, WPA PSK, AP SSID  ->  one note  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Reads four labels out of raw text (a picture read by OCR, or text typed/pasted by the user)
+ * and writes them as ONE plain note.
+ *
+ * This is only a text extractor: it copies whatever text follows each label. It never checks a
+ * value, never connects to anything and never talks to a network device.
+ *
+ * Input it understands (label, then ':' or '='):
+ *   Associated with D8:DA:C4:CF:57:22   -> MAC ADD
+ *   WPS PIN: '09236837'                 -> WPS PIN
+ *   WPA PSK: '09236837'                 -> WPA PSK
+ *   AP SSID: 'TP-Link_5722'             -> AP SSID
+ */
+data class LabelNote(
+    val mac: String = "",
+    val wpsPin: String = "",
+    val psk: String = "",
+    val ssid: String = ""
+) {
+    /**
+     * True only when the text really looked like a scan or a router page (a MAC after
+     * "Associated with", a "WPA PSK" label, or an "AP SSID" label). Ordinary notes such as
+     * "SSID: Home / PASS: ..." are left to the normal note parser.
+     */
+    val isFound: Boolean
+        get() = mac.isNotBlank() || psk.isNotBlank() || ssid.isNotBlank()
+
+    /** The note, exactly the four lines asked for. Missing values read "Not found". */
+    fun text(): String = listOf(
+        "MAC ADD: " + mac.ifBlank { NOT_FOUND },
+        "WPS PIN: " + wpsPin.ifBlank { NOT_FOUND },
+        "WPA PSK: " + psk.ifBlank { NOT_FOUND },
+        "AP SSID: " + ssid.ifBlank { NOT_FOUND }
+    ).joinToString("\n")
+
+    /** One saved record: values in the normal fields, the four lines above in Notes. */
+    fun toRecord(source: String, timestamp: Long): WifiRecord = WifiRecord(
+        ssid = ssid,
+        pass = psk,
+        wps = Fields.normalizeWps(wpsPin),
+        mac = Fields.parseMacValue(mac),
+        source = source,
+        timestamp = timestamp,
+        notes = text()
+    )
+
+    companion object {
+        const val NOT_FOUND = "Not found"
+
+        private val associated = Regex(
+            "associated\\s+with\\s*:?\\s*([0-9A-Fa-f]{2}(?:[:\\-][0-9A-Fa-f]{2}){5})",
+            RegexOption.IGNORE_CASE
+        )
+
+        // "KEY: value" or "KEY = value" at the start of a line. The key stops at the first ':' or '='.
+        private val labelled = Regex("^\\s*([A-Za-z][A-Za-z \\-_]{0,24}?)\\s*[:=]\\s*(.+)$")
+
+        /** Drops the spaces and the quotes ('09236837' or "09236837") around a value. */
+        private fun clean(raw: String): String = raw
+            .trim()
+            .trim('"', '\'', '`', '\u201C', '\u201D', '\u2018', '\u2019')
+            .trim()
+
+        fun extract(text: String): LabelNote {
+            var mac = ""
+            var wps = ""
+            var psk = ""
+            var ssid = ""
+
+            // MAC ADD: the MAC that follows "Associated with".
+            val hit = associated.find(text)
+            if (hit != null) mac = hit.groupValues[1].uppercase()
+
+            for (rawLine in text.lines()) {
+                val m = labelled.matchEntire(rawLine.replace("\uFEFF", "")) ?: continue
+                val key = m.groupValues[1].uppercase().replace(Regex("[\\s_\\-]+"), " ").trim()
+                val value = clean(m.groupValues[2])
+                if (value.isEmpty()) continue
+                when (key) {
+                    "WPS PIN" -> if (wps.isEmpty()) wps = value
+                    "WPA PSK" -> if (psk.isEmpty()) psk = value
+                    "AP SSID" -> if (ssid.isEmpty()) ssid = value
+                }
+            }
+            return LabelNote(mac = mac, wpsPin = wps, psk = psk, ssid = ssid)
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* The one text format: reading and writing                            */
 /* ------------------------------------------------------------------ */
 
@@ -160,6 +253,10 @@ object NoteParser {
      * If the text has no labels at all but contains MAC addresses, each MAC becomes a record.
      */
     fun parse(text: String, source: String, timestamp: Long = System.currentTimeMillis()): List<WifiRecord> {
+        // Raw scan / router text with those four labels becomes one plain note (see LabelNote).
+        val labels = LabelNote.extract(text)
+        if (labels.isFound) return listOf(labels.toRecord(source, timestamp))
+
         val out = ArrayList<WifiRecord>()
         var ssid = ""
         var pass = ""

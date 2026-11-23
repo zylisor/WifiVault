@@ -9,6 +9,11 @@ val appCompileSdk = 36
 val appTargetSdk = 36
 val appMinSdk = 29
 
+// Optional signing key that CI restores from repository secrets. With it, every build carries the
+// same signature, so a new APK installs straight over the previous one. Without it the normal
+// debug key is used, and each build gets a different signature (Android then refuses to update).
+val pinnedStoreFile = (project.findProperty("wifiSigningStoreFile") as String?)?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "com.wifivault.app"
     compileSdk = appCompileSdk
@@ -17,8 +22,8 @@ android {
         applicationId = "com.wifivault.app"
         minSdk = appMinSdk
         targetSdk = appTargetSdk
-        versionCode = 3
-        versionName = "1.2"
+        versionCode = 4
+        versionName = "1.3"
 
         // CameraX / ML Kit ship a separate native library copy for each phone processor type.
         // Real phones use armeabi-v7a or arm64-v8a; x86 and x86_64 are only for computer
@@ -28,9 +33,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (pinnedStoreFile != null) {
+            create("vaultPinned") {
+                storeFile = file(pinnedStoreFile)
+                storeType = "PKCS12"
+                storePassword = (project.findProperty("wifiSigningStorePassword") as String?) ?: ""
+                keyAlias = (project.findProperty("wifiSigningKeyAlias") as String?) ?: "wifivault"
+                keyPassword = (project.findProperty("wifiSigningKeyPassword") as String?) ?: ""
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+        }
+        getByName("debug") {
+            if (pinnedStoreFile != null) {
+                signingConfig = signingConfigs.getByName("vaultPinned")
+            }
         }
     }
 

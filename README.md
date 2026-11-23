@@ -52,6 +52,8 @@ appends the new source and refreshes the time.
 * The INTERNET permission is explicitly removed in the manifest in case a library tries to add it.
 * Share-to-app: pictures shared from Google Photos / Gallery / Files (Share button -> Wi-Fi Vault) are read the same way as OCR import.
 * Pictures the OCR step could not read are kept in a "Failed" list with a View picture button and an Add manually button, which opens a blank record noting which picture it came from.
+* Scan / router text: when the OCR text or the pasted text contains `Associated with <MAC>`, `WPS PIN:`, `WPA PSK:` or `AP SSID:`, the values are saved as ONE note in exactly that four-line form (`MAC ADD`, `WPS PIN`, `WPA PSK`, `AP SSID`), with `Not found` for anything missing. This is plain text copying: nothing is checked, nothing is contacted, no network device is spoken to. Ordinary notes (`SSID: ... / PASS: ...`) are still read by the normal parser.
+* CI signs every build with one pinned key taken from the repository secrets `WIFI_KEYSTORE_B64`, `WIFI_STORE_PASSWORD`, `WIFI_KEY_ALIAS` and `WIFI_KEY_PASSWORD`, so a new APK installs straight over the previous one. If those secrets are absent the build falls back to the default debug key (a different key per build, which Android refuses to update over).
 
 ## Checklist: feature -> file
 

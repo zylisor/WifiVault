@@ -44,8 +44,30 @@ jobs:
         with:
           gradle-version: 8.11.1
 
+      # Every build gets the same signature when the pinned key is present, so a new APK installs
+      # straight over the old one instead of being refused as "different app".
+      # The key and its passwords live in repository secrets, never in this file.
+      # If the secrets are missing the build still works, signed with the default debug key.
       - name: Build the debug APK
-        run: gradle assembleDebug --stacktrace
+        env:
+          KEYSTORE_B64: ${{ secrets.WIFI_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.WIFI_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.WIFI_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.WIFI_KEY_PASSWORD }}
+        run: |
+          set -e
+          SIGNING=""
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "Signing with the pinned key."
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/wifivault.jks"
+            SIGNING="-PwifiSigningStoreFile=$RUNNER_TEMP/wifivault.jks"
+            SIGNING="$SIGNING -PwifiSigningStorePassword=$STORE_PASSWORD"
+            SIGNING="$SIGNING -PwifiSigningKeyAlias=$KEY_ALIAS"
+            SIGNING="$SIGNING -PwifiSigningKeyPassword=$KEY_PASSWORD"
+          else
+            echo "No signing key secret found, using the default debug key."
+          fi
+          gradle assembleDebug --stacktrace $SIGNING
 
       - name: Save the APK so you can download it
         uses: actions/upload-artifact@v4

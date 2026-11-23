@@ -201,4 +201,57 @@ class CoreTest {
         val text = NoteParser.format(rec(ssid = "ABC WiFi", pass = "12345678"))
         assertEquals("SSID: ABC WiFi\nPASS: 12345678", text)
     }
+
+    // ---------- scan / router labels become one plain note ----------
+
+    private val scanText = "Associated with D8:DA:C4:CF:57:22 (ESSID: TP-Link_5722)\n" +
+        "WPS PIN: '09236837'\n" +
+        "WPA PSK: '09236837'\n" +
+        "AP SSID: 'TP-Link_5722'"
+
+    @Test
+    fun extractsTheFourLabelsIntoOneNote() {
+        val r = NoteParser.parse(scanText, "OCR")
+        assertEquals(1, r.size)
+        assertEquals("D8:DA:C4:CF:57:22", r[0].mac)
+        assertEquals("09236837", r[0].wps)
+        assertEquals("09236837", r[0].pass)
+        assertEquals("TP-Link_5722", r[0].ssid)
+        assertEquals(
+            "MAC ADD: D8:DA:C4:CF:57:22\n" +
+                "WPS PIN: 09236837\n" +
+                "WPA PSK: 09236837\n" +
+                "AP SSID: TP-Link_5722",
+            r[0].notes
+        )
+    }
+
+    @Test
+    fun missingLabelsReadNotFound() {
+        val r = NoteParser.parse("Associated with AA:BB:CC:DD:EE:FF\nno other labels here", "OCR")
+        assertEquals(1, r.size)
+        assertEquals("AA:BB:CC:DD:EE:FF", r[0].mac)
+        assertEquals(
+            "MAC ADD: AA:BB:CC:DD:EE:FF\n" +
+                "WPS PIN: Not found\n" +
+                "WPA PSK: Not found\n" +
+                "AP SSID: Not found",
+            r[0].notes
+        )
+    }
+
+    @Test
+    fun ordinaryNotesAreNotTreatedAsScanText() {
+        val r = NoteParser.parse("SSID: Home\nPASS: home123\nMAC: AA:BB:CC:DD:EE:FF", "Note")
+        assertEquals(1, r.size)
+        assertEquals("Home", r[0].ssid)
+        assertEquals("", r[0].notes)
+    }
+
+    @Test
+    fun labelNoteSurvivesCopyAllAndPasteBack() {
+        val original = NoteParser.parse(scanText, "OCR")
+        val restored = VaultLogic.parseAny(NoteParser.formatAll(original), "Note")
+        assertEquals(original.map { key(it) }, restored.map { key(it) })
+    }
 }
