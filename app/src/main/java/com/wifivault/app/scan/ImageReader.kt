@@ -2,6 +2,10 @@ package com.wifivault.app.scan
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.google.mlkit.vision.barcode.BarcodeScanner
@@ -98,14 +102,106 @@ class ImageReader(private val context: Context) {
             }
             if (fromQr.isNotEmpty()) return ImageResult(fromQr)
 
-            val text = textRecognizer().process(image).await().text
-            return ImageResult(NoteParser.parse(text, Sources.OCR))
+            var records = NoteParser.parse(readText(image), Sources.OCR)
+            if (records.isEmpty()) {
+                // Dense terminal output on a dark screenshot often reads badly the first time.
+                // Look once more at a bigger, brighter copy before calling the picture empty.
+                val retry = retryCopy(bitmap)
+                if (retry != null) {
+                    try {
+                        val again = NoteParser.parse(readText(InputImage.fromBitmap(retry, 0)), Sources.OCR)
+                        if (again.isNotEmpty()) records = again
+                    } finally {
+                        retry.recycle()
+                    }
+                }
+            }
+            return ImageResult(records)
         } finally {
             bitmap.recycle()
         }
     }
 
+    private suspend fun readText(image: InputImage): String =
+        withContext(Dispatchers.Default) { textRecognizer().process(image).await().text }
+
+    /**
+     * A second copy of a picture for a second OCR try: bigger when the picture is small (thin,
+     * dense terminal text needs more pixels to separate the letters) and turned into dark text
+     * on a light background when the picture is mostly dark, like a terminal window.
+     * Returns null when there is nothing better to try.
+     */
+    private fun retryCopy(source: Bitmap): Bitmap? {
+        val longSide = maxOf(source.width, source.height)
+        val scale =
+            if (longSide in 1 until RETRY_LONG_SIDE) RETRY_LONG_SIDE.toFloat() / longSide else 1f
+        val width = (source.width * scale).toInt().coerceIn(1, MAX_OCR_SIDE)
+        val height = (source.height * scale).toInt().coerceIn(1, MAX_OCR_SIDE)
+        val bigger = if (width != source.width || height != source.height) {
+            Bitmap.createScaledBitmap(source, width, height, true)
+        } else {
+            null
+        }
+        val base = bigger ?: source
+        val flipped = if (isMostlyDark(base)) invert(base) else null
+        if (flipped == null) return bigger
+        if (bigger != null) bigger.recycle()
+        return flipped
+    }
+
+    /** True when most of the picture is dark, like a terminal window. */
+    private fun isMostlyDark(bitmap: Bitmap): Boolean = try {
+        val stepX = maxOf(1, bitmap.width / 40)
+        val stepY = maxOf(1, bitmap.height / 40)
+        var total = 0L
+        var count = 0L
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val c = bitmap.getPixel(x, y)
+                val brightness = (((c shr 16) and 0xFF) * 299 +
+                    ((c shr 8) and 0xFF) * 587 + (c and 0xFF) * 114) / 1000
+                total += brightness
+                count++
+                x += stepX
+            }
+            y += stepY
+        }
+        count > 0 && total / count < DARK_MEAN
+    } catch (e: Exception) {
+        false
+    }
+
+    /** White text on a black background turned into black text on a white background. */
+    private fun invert(source: Bitmap): Bitmap? = try {
+        val out = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+        val paint = Paint().apply {
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        -1f, 0f, 0f, 0f, 255f,
+                        0f, -1f, 0f, 0f, 255f,
+                        0f, 0f, -1f, 0f, 255f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
+        Canvas(out).drawBitmap(source, 0f, 0f, paint)
+        out
+    } catch (e: Throwable) {
+        null
+    }
+
     companion object {
         private const val MAX_SIDE = 3000
+
+        /** The second try looks at a picture of about this many pixels along the long side. */
+        private const val RETRY_LONG_SIDE = 3200
+        private const val MAX_OCR_SIDE = 3600
+
+        /** Average brightness (0-255) below which a picture counts as a dark terminal. */
+        private const val DARK_MEAN = 110
     }
 }

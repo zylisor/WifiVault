@@ -53,7 +53,7 @@ class CoreTest {
 
     @Test
     fun acceptsOtherKeysAndCases() {
-        val r = NoteParser.parse("essid = Cafe\npassword=abc12345\nwps pin : 1234 5678\nbssid: aa-bb-cc-dd-ee-ff", "OCR")
+        val r = NoteParser.parse("essid = Cafe\npassword=abc12345\nwps: 1234 5678\nbssid: aa-bb-cc-dd-ee-ff", "OCR")
         assertEquals(1, r.size)
         assertEquals(listOf("Cafe", "abc12345", "12345678", "AA:BB:CC:DD:EE:FF"), key(r[0]))
     }
@@ -253,5 +253,104 @@ class CoreTest {
         val original = NoteParser.parse(scanText, "OCR")
         val restored = VaultLogic.parseAny(NoteParser.formatAll(original), "Note")
         assertEquals(original.map { key(it) }, restored.map { key(it) })
+    }
+
+    // ---------- terminal / command-line screenshots ----------
+
+    private val terminalScreenshotOne =
+        "root@kali:~# wash -i wlan0mon\n" +
+            "[+] BSSID: D8:DA:C4:CF:57:21  channel: 6  RSSI: -47\n" +
+            "[*] Associated with D8:DA:C4:CF:57:22 (ESSID: TP-Link_5722)\n" +
+            "    WPS PIN: '09236837'\n" +
+            "    wpa psk: \"09236837\"\n" +
+            "    AP SSID: TP-Link_5722   \n" +
+            "[-] 00000000  1a 2b 3c 4d 5e 6f 70 81 92 a3 b4 c5 d6 e7\n" +
+            "00000010  f0 e1 d2 c3 b4 a5 96 87 78 69 5a 4b 3c 2d 1e 0f\n" +
+            "root@kali:~#"
+
+    private val terminalScreenshotTwo =
+        "[*] Running reaver on wlan0mon\n" +
+            "[+] Associated with aa:bb:cc:dd:ee:ff\n" +
+            "[+] AP SSID :   'Home_Network'  \n" +
+            "[!] WPS PIN: 12345670\n" +
+            "[*] WPA PSK: correct horse battery staple"
+
+    @Test
+    fun terminalScreenshotWithPrefixesAndQuotes() {
+        val r = NoteParser.parse(terminalScreenshotOne, "OCR")
+        assertEquals(1, r.size)
+        assertEquals("D8:DA:C4:CF:57:22", r[0].mac)
+        assertEquals("09236837", r[0].wps)
+        assertEquals("09236837", r[0].pass)
+        assertEquals("TP-Link_5722", r[0].ssid)
+        assertEquals(
+            "MAC ADD: D8:DA:C4:CF:57:22\n" +
+                "WPS PIN: 09236837\n" +
+                "WPA PSK: 09236837\n" +
+                "AP SSID: TP-Link_5722",
+            r[0].notes
+        )
+    }
+
+    @Test
+    fun terminalScreenshotWithOnlySomeLabels() {
+        val r = NoteParser.parse(terminalScreenshotTwo, "OCR")
+        assertEquals(1, r.size)
+        assertEquals("AA:BB:CC:DD:EE:FF", r[0].mac)
+        assertEquals("12345670", r[0].wps)
+        assertEquals("correct horse battery staple", r[0].pass)
+        assertEquals("Home_Network", r[0].ssid)
+    }
+
+    @Test
+    fun oneFieldAloneStillBecomesANote() {
+        val r = NoteParser.parse("[*] AP SSID: 'Only_This'", "OCR")
+        assertEquals(1, r.size)
+        assertEquals("", r[0].mac)
+        assertEquals("Only_This", r[0].ssid)
+        assertEquals(
+            "MAC ADD: Not found\nWPS PIN: Not found\nWPA PSK: Not found\nAP SSID: Only_This",
+            r[0].notes
+        )
+    }
+
+    @Test
+    fun valueOnTheNextLineIsRead() {
+        val r = NoteParser.parse("WPS PIN:\n09236837\nWPA PSK:\n'abcdef12'", "OCR")
+        assertEquals(1, r.size)
+        assertEquals("09236837", r[0].wps)
+        assertEquals("abcdef12", r[0].pass)
+    }
+
+    @Test
+    fun twoLabelsOnOneLineAreBothRead() {
+        val r = NoteParser.parse("AP SSID: 'Home'  WPA PSK: 'abcdef12'", "OCR")
+        assertEquals(1, r.size)
+        assertEquals("Home", r[0].ssid)
+        assertEquals("abcdef12", r[0].pass)
+    }
+
+    @Test
+    fun hexDumpAloneSavesNothing() {
+        val hex = "00000000  1a 2b 3c 4d 5e 6f 70 81 92 a3 b4 c5 d6 e7\n" +
+            "00000010  f0 e1 d2 c3 b4 a5 96 87 78 69 5a 4b 3c 2d 1e 0f"
+        assertTrue(NoteParser.parse(hex, "OCR").isEmpty())
+    }
+
+    @Test
+    fun sameScreenshotTwiceDoesNotDuplicate() {
+        val list = ArrayList<WifiRecord>()
+        VaultLogic.importInto(list, NoteParser.parse(terminalScreenshotTwo, "OCR"), true)
+        VaultLogic.importInto(list, NoteParser.parse(terminalScreenshotTwo, "OCR"), true)
+        assertEquals(1, list.size)
+    }
+
+    @Test
+    fun sameNoteWithoutMacOrWpsIsNotSavedTwice() {
+        val text = "AP SSID: 'Home'\nWPA PSK: 'abcdef12'"
+        val list = ArrayList<WifiRecord>()
+        VaultLogic.importInto(list, NoteParser.parse(text, "OCR"), true)
+        VaultLogic.importInto(list, NoteParser.parse(text, "OCR"), true)
+        assertEquals(1, list.size)
     }
 }

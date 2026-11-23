@@ -157,12 +157,12 @@ data class LabelNote(
     val ssid: String = ""
 ) {
     /**
-     * True only when the text really looked like a scan or a router page (a MAC after
-     * "Associated with", a "WPA PSK" label, or an "AP SSID" label). Ordinary notes such as
-     * "SSID: Home / PASS: ..." are left to the normal note parser.
+     * True as soon as ANY of the four labels was found, so a picture that shows only one of them
+     * still becomes a note (the missing ones read "Not found"). Ordinary notes such as
+     * "SSID: Home / PASS: ..." have none of the four labels and go to the normal note parser.
      */
     val isFound: Boolean
-        get() = mac.isNotBlank() || psk.isNotBlank() || ssid.isNotBlank()
+        get() = mac.isNotBlank() || wpsPin.isNotBlank() || psk.isNotBlank() || ssid.isNotBlank()
 
     /** The note, exactly the four lines asked for. Missing values read "Not found". */
     fun text(): String = listOf(
@@ -186,19 +186,60 @@ data class LabelNote(
     companion object {
         const val NOT_FOUND = "Not found"
 
+        /**
+         * The MAC after "Associated with". Pictures of terminals show it as
+         * D8:DA:C4:CF:57:22, d8-da-c4-cf-57-22 or D8 DA C4 CF 57 22.
+         */
         private val associated = Regex(
-            "associated\\s+with\\s*:?\\s*([0-9A-Fa-f]{2}(?:[:\\-][0-9A-Fa-f]{2}){5})",
+            "associated\\s+with\\s*[:=]?\\s*([0-9A-Fa-f]{2}(?:[ :.\\-][0-9A-Fa-f]{2}){5})",
             RegexOption.IGNORE_CASE
         )
 
-        // "KEY: value" or "KEY = value" at the start of a line. The key stops at the first ':' or '='.
-        private val labelled = Regex("^\\s*([A-Za-z][A-Za-z \\-_]{0,24}?)\\s*[:=]\\s*(.+)$")
+        /**
+         * A label and its ':' or '=', anywhere in a line. Terminal prefixes such as [+], [*]
+         * and [-] and any other text in front of the label are simply ignored, and so is the
+         * layout of the program that printed it.
+         */
+        private val labelHere = Regex(
+            "\\b(AP\\s*SS[I1l]D|WPA\\s*PSK|WPS\\s*P[I1l]N)\\s*[:=]\\s*",
+            RegexOption.IGNORE_CASE
+        )
 
-        /** Drops the spaces and the quotes ('09236837' or "09236837") around a value. */
+        /** The [+], [*], [-] style marker a terminal puts in front of a line. */
+        private val terminalMarker = Regex("^(?:\\[[^\\]]{1,6}]\\s*|[>$#]\\s*)+")
+
+        /** "AP SSID", "ap ssid", "AP SS1D" all become APSSID. */
+        private fun keyOf(token: String): String =
+            token.uppercase().replace(Regex("[^A-Z0-9]"), "").replace('1', 'I')
+
+        /** Drops the quotes ('09236837', "09236837"), the spaces and trailing punctuation. */
         private fun clean(raw: String): String = raw
             .trim()
             .trim('"', '\'', '`', '\u201C', '\u201D', '\u2018', '\u2019')
             .trim()
+            .trimEnd(',', ';', '|')
+            .trim()
+
+        /** AA:BB:CC:DD:EE:FF out of any separator style, or "" when it is not a MAC. */
+        private fun macText(raw: String): String {
+            val hex = raw.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
+            if (hex.length != 12) return ""
+            return hex.chunked(2).joinToString(":")
+        }
+
+        /**
+         * The value written on the next line, for terminal output that wraps a label and its
+         * value:  WPS PIN:  then 09236837 on the line below.
+         */
+        private fun valueBelow(lines: List<String>, index: Int): String {
+            for (i in index + 1 until lines.size) {
+                val next = lines[i].replace("\uFEFF", "").trim()
+                if (next.isEmpty()) return ""
+                if (labelHere.containsMatchIn(next)) return ""
+                return clean(next.replace(terminalMarker, ""))
+            }
+            return ""
+        }
 
         fun extract(text: String): LabelNote {
             var mac = ""
@@ -207,18 +248,23 @@ data class LabelNote(
             var ssid = ""
 
             // MAC ADD: the MAC that follows "Associated with".
-            val hit = associated.find(text)
-            if (hit != null) mac = hit.groupValues[1].uppercase()
+            associated.find(text)?.let { mac = macText(it.groupValues[1]) }
 
-            for (rawLine in text.lines()) {
-                val m = labelled.matchEntire(rawLine.replace("\uFEFF", "")) ?: continue
-                val key = m.groupValues[1].uppercase().replace(Regex("[\\s_\\-]+"), " ").trim()
-                val value = clean(m.groupValues[2])
-                if (value.isEmpty()) continue
-                when (key) {
-                    "WPS PIN" -> if (wps.isEmpty()) wps = value
-                    "WPA PSK" -> if (psk.isEmpty()) psk = value
-                    "AP SSID" -> if (ssid.isEmpty()) ssid = value
+            val lines = text.lines()
+            for ((index, rawLine) in lines.withIndex()) {
+                val line = rawLine.replace("\uFEFF", "")
+                val marks = labelHere.findAll(line).toList()
+                for ((n, mark) in marks.withIndex()) {
+                    val stop = if (n + 1 < marks.size) marks[n + 1].range.first else line.length
+                    if (mark.range.last + 1 > stop) continue
+                    var value = clean(line.substring(mark.range.last + 1, stop))
+                    if (value.isEmpty()) value = valueBelow(lines, index)
+                    if (value.isEmpty()) continue
+                    when (keyOf(mark.groupValues[1])) {
+                        "WPSPIN" -> if (wps.isEmpty()) wps = value
+                        "WPAPSK" -> if (psk.isEmpty()) psk = value
+                        "APSSID" -> if (ssid.isEmpty()) ssid = value
+                    }
                 }
             }
             return LabelNote(mac = mac, wpsPin = wps, psk = psk, ssid = ssid)
@@ -543,6 +589,8 @@ object VaultLogic {
      * an old record with a MAC but no WPS is updated when a new record has the same MAC and a WPS.
      */
     fun isDuplicate(old: WifiRecord, incoming: WifiRecord, fillMissingWps: Boolean): Boolean {
+        // The same picture read twice produces exactly the same four-line note: keep one record.
+        if (old.notes.isNotBlank() && old.notes.equals(incoming.notes, ignoreCase = true)) return true
         if (old.mac.isBlank() || incoming.mac.isBlank()) return false
         if (!old.mac.equals(incoming.mac, ignoreCase = true)) return false
         if (old.wps.isNotBlank() && incoming.wps.isNotBlank()) return old.wps == incoming.wps
