@@ -1,0 +1,393 @@
+package com.wifivault.app.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.view.ScaleGestureDetector
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.wifivault.app.MainViewModel
+import com.wifivault.app.core.Sources
+import com.wifivault.app.core.WifiQr
+import com.wifivault.app.scan.ImageReader
+import com.wifivault.app.scan.QrAnalyzer
+import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
+
+/** One QR code the camera (or a picture) found. */
+private data class Found(val raw: String, val fromImage: Boolean)
+
+/** 7.2  QR Scanner: automatic detection, torch, pinch-to-zoom, gallery, batch mode. */
+@Composable
+fun QrScreen(vm: MainViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    val hasCameraHardware = remember {
+        context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
+    var hasCamera by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var permissionDenied by remember { mutableStateOf(false) }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasCamera = granted
+        permissionDenied = !granted
+    }
+
+    var torchOn by remember { mutableStateOf(false) }
+    var batch by remember { mutableStateOf(false) }
+    var single by remember { mutableStateOf<Found?>(null) }
+    val batchList = remember { mutableStateListOf<Found>() }
+    var status by remember { mutableStateOf("") }
+    var cameraError by remember { mutableStateOf("") }
+    val cameraHolder = remember { mutableStateOf<Camera?>(null) }
+
+    val handleFound: (String, Boolean) -> Unit = { raw, fromImage ->
+        if (batch) {
+            if (batchList.none { it.raw == raw }) batchList.add(Found(raw, fromImage))
+        } else if (single == null) {
+            single = Found(raw, fromImage)
+        }
+    }
+    val currentHandler by rememberUpdatedState(handleFound)
+
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val reader = ImageReader(context)
+                try {
+                    val values = reader.readQrValues(uri)
+                    if (values.isEmpty()) {
+                        status = "No QR code was found in that picture."
+                    } else {
+                        status = ""
+                        for (v in values) currentHandler(v, true)
+                    }
+                } catch (e: Exception) {
+                    status = "Could not read that picture."
+                } finally {
+                    reader.close()
+                }
+            }
+        }
+    }
+
+    // Turn the torch on or off whenever the switch or the camera changes.
+    val cameraNow = cameraHolder.value
+    LaunchedEffect(torchOn, cameraNow) {
+        try {
+            cameraNow?.cameraControl?.enableTorch(torchOn)
+        } catch (e: Exception) {
+            status = "The torch is not available on this camera."
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Header("QR Scanner") { vm.goBack() }
+
+        if (!hasCameraHardware) {
+            Text(
+                "This phone has no camera. You can still scan a QR code from a picture.",
+                modifier = Modifier.padding(16.dp)
+            )
+        } else if (!hasCamera) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("The camera permission is needed to scan QR codes live.")
+                Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) {
+                    Text("Allow camera")
+                }
+                if (permissionDenied) {
+                    OutlinedButton(onClick = { openAppSettings(context) }) { Text("Open app settings") }
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                CameraPreview(
+                    cameraHolder = cameraHolder,
+                    onCode = { raw -> currentHandler(raw, false) },
+                    onError = { cameraError = it },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+
+        if (cameraError.isNotEmpty()) {
+            Text(cameraError, modifier = Modifier.padding(horizontal = 16.dp))
+        }
+        if (status.isNotEmpty()) {
+            Text(status, modifier = Modifier.padding(horizontal = 16.dp))
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (hasCamera && cameraHolder.value?.cameraInfo?.hasFlashUnit() == true) {
+                OutlinedButton(onClick = { torchOn = !torchOn }) {
+                    Text(if (torchOn) "Torch: ON" else "Torch: OFF")
+                }
+            }
+            OutlinedButton(onClick = { galleryLauncher.launch(arrayOf("image/*")) }) { Text("Gallery") }
+            Text("Batch")
+            Switch(
+                checked = batch,
+                onCheckedChange = {
+                    batch = it
+                    single = null
+                }
+            )
+        }
+
+        if (hasCamera) {
+            Text(
+                "Point the camera at a QR code. It is detected automatically. Pinch to zoom.",
+                modifier = Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+
+        // Result of a single scan.
+        val result = single
+        if (!batch && result != null) {
+            ResultCard(vm = vm, found = result, onDone = { single = null })
+        }
+
+        // Batch mode list.
+        if (batch) {
+            BatchPanel(vm = vm, list = batchList)
+        }
+    }
+}
+
+@Composable
+private fun ResultCard(vm: MainViewModel, found: Found, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val wifi = WifiQr.parse(found.raw)
+    Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (wifi != null) {
+                Text("Wi-Fi network found", style = MaterialTheme.typography.titleMedium)
+                Text("SSID: ${wifi.ssid}")
+                Text(if (wifi.pass.isBlank()) "Open network (no password)" else "PASS: ${wifi.pass}")
+                if (wifi.hidden) Text("Hidden network")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val source = if (found.fromImage) Sources.IMAGE_QR else Sources.QR
+                        val counts = vm.addIncoming(listOf(wifi.toRecord(source)))
+                        showToast(context, "${counts.first} new, ${counts.second} updated")
+                        onDone()
+                    }) { Text("Save") }
+                    TextButton(onClick = onDone) { Text("Scan again") }
+                }
+            } else {
+                Text("This is not a Wi-Fi QR code", style = MaterialTheme.typography.titleMedium)
+                Text(found.raw)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        copyText(context, found.raw)
+                        showToast(context, "Copied.")
+                    }) { Text("Copy") }
+                    TextButton(onClick = onDone) { Text("Scan again") }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatchPanel(vm: MainViewModel, list: MutableList<Found>) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        val wifiCount = list.count { WifiQr.parse(it.raw) != null }
+        Text(
+            "Batch mode: ${list.size} codes found, $wifiCount are Wi-Fi.",
+            style = MaterialTheme.typography.titleSmall
+        )
+        Column(
+            modifier = Modifier
+                .heightIn(max = 150.dp)
+                .verticalScroll(rememberScrollState())
+        ) {
+            for (f in list) {
+                val w = WifiQr.parse(f.raw)
+                if (w != null) {
+                    Text("Wi-Fi: ${w.ssid}" + if (w.pass.isBlank()) " (open)" else " / ${w.pass}")
+                } else {
+                    Text("Other: ${f.raw.take(60)}")
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(
+                enabled = wifiCount > 0,
+                onClick = {
+                    val records = ArrayList<com.wifivault.app.core.WifiRecord>()
+                    for (f in list) {
+                        val w = WifiQr.parse(f.raw) ?: continue
+                        records.add(w.toRecord(if (f.fromImage) Sources.IMAGE_QR else Sources.QR))
+                    }
+                    val counts = vm.addIncoming(records)
+                    showToast(context, "${counts.first} new, ${counts.second} updated")
+                    list.clear()
+                }
+            ) { Text("Save All") }
+            OutlinedButton(
+                enabled = list.isNotEmpty(),
+                onClick = { list.clear() }
+            ) { Text("Clear") }
+        }
+    }
+}
+
+/** The live camera picture. It looks at every frame and reports QR codes by itself. */
+@Composable
+private fun CameraPreview(
+    cameraHolder: MutableState<Camera?>,
+    onCode: (String) -> Unit,
+    onError: (String) -> Unit,
+    modifier: Modifier
+) {
+    val context = LocalContext.current
+    val owner = remember { context.findActivity() }
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    val scanner = remember {
+        BarcodeScanning.getClient(
+            BarcodeScannerOptions.Builder()
+                .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
+                .build()
+        )
+    }
+    val providerHolder = remember { arrayOfNulls<ProcessCameraProvider>(1) }
+    val currentOnCode by rememberUpdatedState(onCode)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try {
+                providerHolder[0]?.unbindAll()
+            } catch (e: Exception) {
+                // nothing to do
+            }
+            cameraHolder.value = null
+            executor.shutdown()
+            scanner.close()
+        }
+    }
+
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            val previewView = PreviewView(ctx)
+            previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
+
+            val providerFuture = ProcessCameraProvider.getInstance(ctx)
+            providerFuture.addListener({
+                try {
+                    val provider = providerFuture.get()
+                    providerHolder[0] = provider
+
+                    val preview = Preview.Builder().build()
+                    preview.setSurfaceProvider(previewView.surfaceProvider)
+
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(executor, QrAnalyzer(scanner) { code -> currentOnCode(code) })
+
+                    provider.unbindAll()
+                    cameraHolder.value = provider.bindToLifecycle(
+                        owner!!,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis
+                    )
+                } catch (e: Exception) {
+                    onError("The camera could not start. You can still use the Gallery button.")
+                }
+            }, ContextCompat.getMainExecutor(ctx))
+
+            // Pinch to zoom.
+            val detector = ScaleGestureDetector(
+                ctx,
+                object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    override fun onScale(detector: ScaleGestureDetector): Boolean {
+                        val cam = cameraHolder.value ?: return true
+                        val zoom = cam.cameraInfo.zoomState.value ?: return true
+                        val wanted = zoom.zoomRatio * detector.scaleFactor
+                        val clamped = wanted.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio)
+                        cam.cameraControl.setZoomRatio(clamped)
+                        return true
+                    }
+                }
+            )
+            previewView.setOnTouchListener { _, event ->
+                detector.onTouchEvent(event)
+                true
+            }
+            previewView
+        }
+    )
+}

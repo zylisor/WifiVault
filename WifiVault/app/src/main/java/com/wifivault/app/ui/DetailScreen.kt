@@ -1,0 +1,256 @@
+package com.wifivault.app.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.net.wifi.WifiNetworkSuggestion
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import com.wifivault.app.MainViewModel
+import com.wifivault.app.core.Fields
+import com.wifivault.app.core.Sources
+import com.wifivault.app.core.WifiQr
+import com.wifivault.app.core.WifiRecord
+import com.wifivault.app.scan.QrImage
+
+private val qrColorNames = listOf("Black", "Blue", "Green", "Red")
+private val qrColorValues = listOf("#000000", "#0D47A1", "#1B5E20", "#B71C1C")
+
+/** 7.5 details, 7.6 add network to phone, 7.7 QR generator. */
+@Composable
+fun DetailScreen(vm: MainViewModel, id: String) {
+    val context = LocalContext.current
+    val records by vm.records.collectAsState()
+    val existing = records.firstOrNull { it.id == id }
+
+    var ssid by remember(id) { mutableStateOf(existing?.ssid ?: "") }
+    var pass by remember(id) { mutableStateOf(existing?.pass ?: "") }
+    var wps by remember(id) { mutableStateOf(existing?.wps ?: "") }
+    var mac by remember(id) { mutableStateOf(existing?.mac ?: "") }
+    var notes by remember(id) { mutableStateOf(existing?.notes ?: "") }
+    var favorite by remember(id) { mutableStateOf(existing?.favorite ?: false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+    var showQr by remember { mutableStateOf(false) }
+    var colorIndex by remember { mutableStateOf(0) }
+
+    val addLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            showToast(context, "Done. Check your Wi-Fi settings to see the network.")
+        } else {
+            showToast(context, "The network was not added.")
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Header(if (existing == null) "New Wi-Fi record" else "Wi-Fi details") { vm.goBack() }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            OutlinedTextField(
+                value = ssid, onValueChange = { ssid = it },
+                label = { Text("SSID (network name)") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = pass, onValueChange = { pass = it },
+                label = { Text("Password") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = wps, onValueChange = { wps = it },
+                label = { Text("WPS PIN (digits only)") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = mac, onValueChange = { mac = it },
+                label = { Text("MAC, like AA:BB:CC:DD:EE:FF") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            OutlinedTextField(
+                value = notes, onValueChange = { notes = it },
+                label = { Text("Notes") },
+                modifier = Modifier.fillMaxWidth()
+            )
+            FilterChip(
+                selected = favorite,
+                onClick = { favorite = !favorite },
+                label = { Text(if (favorite) "★ Favorite" else "☆ Not a favorite") }
+            )
+            if (existing != null) {
+                Text(
+                    "Source: ${existing.source} · ${formatTime(existing.timestamp)}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val macClean = Fields.normalizeMac(mac)
+                    if (mac.isNotBlank() && macClean.isEmpty()) {
+                        showToast(context, "The MAC must look like AA:BB:CC:DD:EE:FF.")
+                    } else {
+                        val base = existing ?: WifiRecord(id = id, source = Sources.MANUAL)
+                        val updated = base.copy(
+                            ssid = ssid.trim(),
+                            pass = pass.trim(),
+                            wps = Fields.normalizeWps(wps),
+                            mac = macClean,
+                            notes = notes.trim(),
+                            favorite = favorite
+                        )
+                        if (updated.isEmpty) {
+                            showToast(context, "Enter at least one field first.")
+                        } else {
+                            vm.saveRecord(updated)
+                            showToast(context, "Saved.")
+                            vm.goBack()
+                        }
+                    }
+                }
+            ) { Text("Save") }
+
+            val canAdd = ssid.isNotBlank() && pass.isNotBlank()
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = canAdd,
+                onClick = {
+                    if (Build.VERSION.SDK_INT < 30) {
+                        showToast(
+                            context,
+                            "Adding a network from an app needs Android 11 or newer. Use Wi-Fi settings instead."
+                        )
+                    } else {
+                        try {
+                            val suggestion = WifiNetworkSuggestion.Builder()
+                                .setSsid(ssid.trim())
+                                .setWpa2Passphrase(pass.trim())
+                                .build()
+                            val intent = Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
+                            intent.putParcelableArrayListExtra(
+                                Settings.EXTRA_WIFI_NETWORK_LIST,
+                                arrayListOf(suggestion)
+                            )
+                            addLauncher.launch(intent)
+                        } catch (e: Exception) {
+                            showToast(
+                                context,
+                                "Could not add this network. A WPA2 password needs 8 to 63 characters."
+                            )
+                        }
+                    }
+                }
+            ) { Text("Add network to phone") }
+            if (!canAdd) {
+                Text(
+                    "Add network to phone needs both a name and a password.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+
+            OutlinedButton(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = ssid.isNotBlank(),
+                onClick = { showQr = !showQr }
+            ) { Text(if (showQr) "Hide Wi-Fi QR" else "Generate Wi-Fi QR") }
+
+            if (showQr && ssid.isNotBlank()) {
+                val bitmap = remember(ssid, pass, colorIndex) {
+                    QrImage.generate(
+                        WifiQr.build(ssid.trim(), pass.trim()),
+                        640,
+                        Color.parseColor(qrColorValues[colorIndex])
+                    )
+                }
+                Text("QR color", style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (i in qrColorNames.indices) {
+                        FilterChip(
+                            selected = colorIndex == i,
+                            onClick = { colorIndex = i },
+                            label = { Text(qrColorNames[i]) }
+                        )
+                    }
+                }
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = "Wi-Fi QR code",
+                    modifier = Modifier.size(280.dp)
+                )
+                Text(
+                    "Another phone can scan this QR code to connect.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedButton(onClick = {
+                    try {
+                        QrImage.share(context, bitmap)
+                    } catch (e: Exception) {
+                        showToast(context, "Could not share the QR image.")
+                    }
+                }) { Text("Share QR as image") }
+            }
+
+            if (existing != null) {
+                OutlinedButton(
+                    modifier = Modifier.fillMaxWidth(),
+                    onClick = { confirmDelete = true }
+                ) { Text("Delete this record") }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete this record?") },
+            text = { Text("This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.delete(id)
+                    confirmDelete = false
+                    vm.goBack()
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
