@@ -95,13 +95,13 @@ fun SavedScreen(vm: MainViewModel) {
                 Spacer(modifier = Modifier.width(8.dp))
                 FilterChip(
                     selected = sort == "az",
-                    onClick = { vm.setSavedSort("az") },
+                    onClick = { vm.chooseSavedSort("az") },
                     label = { Text("A–Z") }
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 FilterChip(
                     selected = sort != "az",
-                    onClick = { vm.setSavedSort("time") },
+                    onClick = { vm.chooseSavedSort("time") },
                     label = { Text("Time") }
                 )
             }

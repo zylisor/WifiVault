@@ -170,7 +170,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setSavedSort(value: String) {
+    fun chooseSavedSort(value: String) {
         savedSort = value
         prefs.edit().putString("saved_sort", value).apply()
     }
