@@ -33,17 +33,22 @@ import com.wifivault.app.Screen
 import com.wifivault.app.core.WifiRecord
 import java.util.UUID
 
-/** 7.5  Saved Wi-Fi: searchable list, favorites filter, newest first. */
+/**
+ * 7.5  Saved Wi-Fi: searchable list, favorites filter, and a choice between A-Z and time order.
+ * The scroll position lives in the view model, so opening a record and pressing Back returns to
+ * the same place in the list instead of jumping to the top.
+ */
 @Composable
 fun SavedScreen(vm: MainViewModel) {
     val records by vm.records.collectAsState()
     var query by remember { mutableStateOf("") }
     var onlyFavorites by remember { mutableStateOf(false) }
+    val sort = vm.savedSort
 
-    val shown = remember(records, query, onlyFavorites) {
+    val shown = remember(records, query, onlyFavorites, sort) {
         val q = query.trim().lowercase()
         val qMac = q.replace(":", "").replace("-", "")
-        records
+        val filtered = records
             .filter { !onlyFavorites || it.favorite }
             .filter {
                 q.isEmpty() ||
@@ -53,7 +58,13 @@ fun SavedScreen(vm: MainViewModel) {
                     it.mac.lowercase().contains(q) ||
                     (qMac.isNotEmpty() && it.mac.replace(":", "").lowercase().contains(qMac))
             }
-            .sortedByDescending { it.timestamp }
+        if (sort == "az") {
+            filtered.sortedWith(
+                compareBy(String.CASE_INSENSITIVE_ORDER) { if (it.ssid.isBlank()) "\uFFFF" else it.ssid }
+            )
+        } else {
+            filtered.sortedByDescending { it.timestamp }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -79,6 +90,21 @@ fun SavedScreen(vm: MainViewModel) {
                 Spacer(modifier = Modifier.width(12.dp))
                 Text("${shown.size} of ${records.size}", style = MaterialTheme.typography.bodyMedium)
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Sort:", style = MaterialTheme.typography.bodyMedium)
+                Spacer(modifier = Modifier.width(8.dp))
+                FilterChip(
+                    selected = sort == "az",
+                    onClick = { vm.setSavedSort("az") },
+                    label = { Text("A–Z") }
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                FilterChip(
+                    selected = sort != "az",
+                    onClick = { vm.setSavedSort("time") },
+                    label = { Text("Time") }
+                )
+            }
             Button(
                 onClick = { vm.screen = Screen.Detail(UUID.randomUUID().toString()) },
                 modifier = Modifier.fillMaxWidth()
@@ -98,11 +124,12 @@ fun SavedScreen(vm: MainViewModel) {
         }
 
         LazyColumn(
+            state = vm.savedListState,
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
         ) {
-            items(shown) { r ->
+            items(shown, key = { it.id }) { r ->
                 RecordRow(
                     record = r,
                     onOpen = { vm.screen = Screen.Detail(r.id) },

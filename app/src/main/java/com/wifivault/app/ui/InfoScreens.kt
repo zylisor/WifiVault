@@ -97,6 +97,7 @@ fun MigrationScreen(vm: MainViewModel) {
 fun SettingsScreen(vm: MainViewModel) {
     val theme by vm.theme.collectAsState()
     val fill by vm.fillMissingWps.collectAsState()
+    val merge by vm.mergeByNamePassword.collectAsState()
     val records by vm.records.collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
     val context = LocalContext.current
@@ -160,6 +161,24 @@ fun SettingsScreen(vm: MainViewModel) {
                     )
                 }
                 Switch(checked = fill, onCheckedChange = { vm.setFillMissingWps(it) })
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Wi-Fi + Password Merge", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "When two saved notes have the same network name AND the same password, they are " +
+                            "merged into one record. The record with more information is kept, the one with " +
+                            "less is removed. If only the name or only the password is the same, nothing " +
+                            "is merged.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Switch(checked = merge, onCheckedChange = { vm.setMergeByNamePassword(it) })
             }
 
             Text("Automatic backup", style = MaterialTheme.typography.titleMedium)
@@ -236,7 +255,7 @@ fun SettingsScreen(vm: MainViewModel) {
             ) { Text("Delete all (${records.size})") }
 
             Text(
-                "Wi-Fi Vault 1.0 · no internet permission · no ads · no tracking",
+                "Wi-Fi Vault 1.7 · no internet permission · no ads · no tracking",
                 style = MaterialTheme.typography.bodySmall
             )
         }

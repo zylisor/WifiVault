@@ -51,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
+import com.wifivault.app.core.NoteSync
 import com.wifivault.app.core.Fields
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiQr
@@ -241,7 +242,7 @@ fun DetailScreen(vm: MainViewModel, id: String) {
                             pass = pass.trim(),
                             wps = Fields.normalizeWps(wps),
                             mac = macClean,
-                            notes = notes.trim(),
+                            notes = NoteSync.apply(notes, ssid.trim(), pass.trim(), Fields.normalizeWps(wps), macClean),
                             favorite = favorite
                         )
                         if (updated.isEmpty) {

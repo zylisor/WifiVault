@@ -208,6 +208,71 @@ data class LabelNote(
         /** The [+], [*], [-] style marker a terminal puts in front of a line. */
         private val terminalMarker = Regex("^(?:\\[[^\\]]{1,6}]\\s*|[>$#]\\s*)+")
 
+        /** A MAC written after a "MAC", "MAC ADD" or "BSSID" label. */
+        private val macLabel = Regex(
+            "\\b(?:BSSID|MAC(?:\\s*ADD(?:RESS)?)?)\\s*[:=]\\s*" +
+                "([0-9A-Fa-f]{2}(?:[ :.\\-][0-9A-Fa-f]{2}){5})",
+            RegexOption.IGNORE_CASE
+        )
+
+        /** Any MAC written with ':' or '-' separators anywhere in the text. */
+        private val colonMac = Regex(
+            "(?<![0-9A-Fa-f])([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})(?![0-9A-Fa-f])"
+        )
+
+        /** A PIN written anywhere as exactly eight digits, like "Trying PIN '20560584'". */
+        private val eightDigitPin = Regex(
+            "\\b(?:WPS\\s*)?PIN\\b\\s*[:=]?\\s*['\"`]?([0-9]{8})(?![0-9])",
+            RegexOption.IGNORE_CASE
+        )
+
+        private val eightDigitRun = Regex("(?<![0-9])[0-9]{8}(?![0-9])")
+
+        /** Letters OCR often mixes up with digits (only used for eight-digit PINs and MACs). */
+        private fun lookalikeDigits(raw: String): String = buildString {
+            for (c in raw) {
+                when (c) {
+                    'O', 'o', 'D' -> append('0')
+                    'l', 'I', 'i', '|' -> append('1')
+                    'S', 's' -> append('5')
+                    'B' -> append('8')
+                    'Z', 'z' -> append('2')
+                    else -> append(c)
+                }
+            }
+        }
+
+        /**
+         * A WPS PIN only counts when it really is eight digits. Text such as "Scanning",
+         * "Trying PIN" or "Not found" is never stored as a PIN.
+         */
+        private fun wpsText(raw: String): String {
+            val v = clean(raw)
+            if (v.isEmpty()) return ""
+            val run = eightDigitRun.find(v)
+            if (run != null) return run.value
+            val fixed = lookalikeDigits(v)
+            if (fixed.length == 8 && fixed.all { it in '0'..'9' }) return fixed
+            return ""
+        }
+
+        /** The password after "WPA PSK:"; "Not found" is not a password. */
+        private fun pskText(raw: String): String {
+            val v = clean(raw)
+            if (v.isEmpty()) return ""
+            if (v.equals(NOT_FOUND, ignoreCase = true)) return ""
+            if (v.equals("none", ignoreCase = true)) return ""
+            return v
+        }
+
+        /** The network name after "AP SSID:"; "Not found" is not a name. */
+        private fun ssidText(raw: String): String {
+            val v = clean(raw)
+            if (v.isEmpty()) return ""
+            if (v.equals(NOT_FOUND, ignoreCase = true)) return ""
+            return v
+        }
+
         /** "AP SSID", "ap ssid", "AP SS1D" all become APSSID. */
         private fun keyOf(token: String): String =
             token.uppercase().replace(Regex("[^A-Z0-9]"), "").replace('1', 'I')
@@ -242,13 +307,21 @@ data class LabelNote(
         }
 
         fun extract(text: String): LabelNote {
+            // One of the scan labels must be there, so ordinary notes (SSID: / PASS: ...) are
+            // still read by the normal parser and never turned into a four-line scan note.
+            val hasScanLabel = associated.containsMatchIn(text) || labelHere.containsMatchIn(text)
+            if (!hasScanLabel) return LabelNote()
+
             var mac = ""
             var wps = ""
             var psk = ""
             var ssid = ""
 
-            // MAC ADD: the MAC that follows "Associated with".
+            // MAC ADD: first the MAC that follows "Associated with", then a MAC / BSSID label,
+            // then any MAC written with ':' or '-' separators somewhere in the text.
             associated.find(text)?.let { mac = macText(it.groupValues[1]) }
+            if (mac.isEmpty()) macLabel.find(text)?.let { mac = macText(it.groupValues[1]) }
+            if (mac.isEmpty()) colonMac.find(text)?.let { mac = macText(it.groupValues[1]) }
 
             val lines = text.lines()
             for ((index, rawLine) in lines.withIndex()) {
@@ -261,12 +334,14 @@ data class LabelNote(
                     if (value.isEmpty()) value = valueBelow(lines, index)
                     if (value.isEmpty()) continue
                     when (keyOf(mark.groupValues[1])) {
-                        "WPSPIN" -> if (wps.isEmpty()) wps = value
-                        "WPAPSK" -> if (psk.isEmpty()) psk = value
-                        "APSSID" -> if (ssid.isEmpty()) ssid = value
+                        "WPSPIN" -> if (wps.isEmpty()) wps = wpsText(value)
+                        "WPAPSK" -> if (psk.isEmpty()) psk = pskText(value)
+                        "APSSID" -> if (ssid.isEmpty()) ssid = ssidText(value)
                     }
                 }
             }
+            // A terminal often prints the PIN once more as "Trying PIN '20560584'...".
+            if (wps.isEmpty()) eightDigitPin.find(text)?.let { wps = it.groupValues[1] }
             return LabelNote(mac = mac, wpsPin = wps, psk = psk, ssid = ssid)
         }
     }
@@ -377,6 +452,62 @@ object NoteParser {
             if (s.isNotEmpty()) parts.add(s)
         }
         return parts.joinToString("\n\n")
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Keeping Notes in step with the four main fields                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * When the user edits a main field (Password, WPS PIN, MAC or SSID), the same value must show in
+ * the four-line notes, so the notes never keep stale information. Notes that do not use those
+ * lines are left exactly as they were typed.
+ */
+object NoteSync {
+    private val labelLine = Regex(
+        "^\\s*(MAC\\s*ADD|WPS\\s*PIN|WPA\\s*PSK|AP\\s*SSID)\\s*[:=]\\s*(.*)$",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val titles = linkedMapOf(
+        "MACADD" to "MAC ADD",
+        "WPSPIN" to "WPS PIN",
+        "WPAPSK" to "WPA PSK",
+        "APSSID" to "AP SSID"
+    )
+
+    private fun valueOrNotFound(value: String): String =
+        if (value.isBlank()) LabelNote.NOT_FOUND else value
+
+    /** Returns the notes with the four label lines rewritten from the current field values. */
+    fun apply(notes: String, ssid: String, pass: String, wps: String, mac: String): String {
+        if (notes.isBlank()) return notes
+        val wanted = mapOf(
+            "MACADD" to valueOrNotFound(mac),
+            "WPSPIN" to valueOrNotFound(wps),
+            "WPAPSK" to valueOrNotFound(pass),
+            "APSSID" to valueOrNotFound(ssid)
+        )
+        val out = ArrayList<String>()
+        val seen = HashSet<String>()
+        var touched = false
+        for (line in notes.lines()) {
+            val m = labelLine.matchEntire(line.trim())
+            if (m == null) {
+                out.add(line)
+            } else {
+                touched = true
+                val key = m.groupValues[1].uppercase().replace(Regex("[^A-Z]"), "")
+                val title = titles[key]
+                if (title != null && seen.add(key)) out.add("$title: ${wanted.getValue(key)}")
+            }
+        }
+        if (!touched) return notes
+        for ((key, title) in titles) {
+            if (key !in seen) out.add("$title: ${wanted.getValue(key)}")
+        }
+        return out.joinToString("\n").trim()
     }
 }
 
@@ -584,18 +715,86 @@ data class ImportResult(val added: Int, val updated: Int, val found: Int)
 object VaultLogic {
 
     /**
-     * Two records are duplicates ONLY if both MAC and WPS are present and both are equal.
-     * One extra case, controlled by the setting "Fill missing WPS on same MAC":
-     * an old record with a MAC but no WPS is updated when a new record has the same MAC and a WPS.
+     * The same MAC address means the same access point, so:
+     * - same MAC and same WPS PIN -> duplicate; same MAC and different PINs -> two records;
+     * - same MAC with no PIN on either side -> duplicate (never saved twice);
+     * - same MAC with a PIN on one side only -> duplicate when "Fill missing WPS on same MAC" is ON;
+     * - identical notes -> duplicate, so one picture never becomes two notes.
+     * A network name alone never makes a record a duplicate.
      */
     fun isDuplicate(old: WifiRecord, incoming: WifiRecord, fillMissingWps: Boolean): Boolean {
         // The same picture read twice produces exactly the same four-line note: keep one record.
         if (old.notes.isNotBlank() && old.notes.equals(incoming.notes, ignoreCase = true)) return true
+        // A MAC address is the hardware, so the same MAC is the same access point.
         if (old.mac.isBlank() || incoming.mac.isBlank()) return false
         if (!old.mac.equals(incoming.mac, ignoreCase = true)) return false
+        // Same MAC: two different PINs are two different findings, so they stay separate records.
         if (old.wps.isNotBlank() && incoming.wps.isNotBlank()) return old.wps == incoming.wps
-        if (fillMissingWps && old.wps.isBlank() && incoming.wps.isNotBlank()) return true
-        return false
+        // Same MAC and no PIN on either side: the very same record saved twice.
+        if (old.wps.isBlank() && incoming.wps.isBlank()) return true
+        // Same MAC with a PIN on one side only: fill it in instead of saving a second record.
+        return fillMissingWps
+    }
+
+    /** True when both records carry a network name and a password, and both are the same. */
+    fun sameNameAndPassword(a: WifiRecord, b: WifiRecord): Boolean {
+        if (a.ssid.isBlank() || b.ssid.isBlank()) return false
+        if (a.pass.isBlank() || b.pass.isBlank()) return false
+        return a.ssid.trim().equals(b.ssid.trim(), ignoreCase = true) && a.pass == b.pass
+    }
+
+    /** How much information a record holds; the fuller record survives a merge. */
+    private fun information(record: WifiRecord): Int {
+        var score = 0
+        if (record.ssid.isNotBlank()) score++
+        if (record.pass.isNotBlank()) score++
+        if (record.wps.isNotBlank()) score++
+        if (record.mac.isNotBlank()) score++
+        if (record.notes.isNotBlank()) score++
+        return score
+    }
+
+    /**
+     * Merges two records of the same network: the fuller record is kept and the other one is gone.
+     * Blanks in the kept record are filled from the other one, so nothing that was found is lost.
+     */
+    fun mergeKeepingMore(old: WifiRecord, incoming: WifiRecord): WifiRecord {
+        val keepNew = information(incoming) > information(old)
+        val base = if (keepNew) incoming.copy(id = old.id) else old
+        val other = if (keepNew) old else incoming
+        return base.copy(
+            ssid = pick(base.ssid, other.ssid),
+            pass = pick(base.pass, other.pass),
+            wps = pick(base.wps, other.wps),
+            mac = pick(base.mac, other.mac),
+            source = appendSource(old.source, incoming.source),
+            timestamp = maxOf(old.timestamp, incoming.timestamp),
+            notes = if (base.notes.isNotBlank()) base.notes else other.notes,
+            favorite = old.favorite || incoming.favorite
+        )
+    }
+
+    /**
+     * Merges every pair of saved records that has the same name and the same password
+     * (setting "Wi-Fi + Password Merge"). Returns how many records were removed.
+     */
+    fun mergeSaved(list: MutableList<WifiRecord>): Int {
+        var removed = 0
+        var i = 0
+        while (i < list.size) {
+            var j = i + 1
+            while (j < list.size) {
+                if (sameNameAndPassword(list[i], list[j])) {
+                    list[i] = mergeKeepingMore(list[i], list[j])
+                    list.removeAt(j)
+                    removed++
+                } else {
+                    j++
+                }
+            }
+            i++
+        }
+        return removed
     }
 
     private fun pick(newValue: String, oldValue: String): String =
@@ -628,11 +827,25 @@ object VaultLogic {
     )
 
     /** Returns true when an old record was updated, false when a new record was added. */
-    fun addOrMerge(list: MutableList<WifiRecord>, incoming: WifiRecord, fillMissingWps: Boolean): Boolean {
+    fun addOrMerge(
+        list: MutableList<WifiRecord>,
+        incoming: WifiRecord,
+        fillMissingWps: Boolean,
+        mergeByNameAndPassword: Boolean = false
+    ): Boolean {
         for (i in list.indices) {
             if (isDuplicate(list[i], incoming, fillMissingWps)) {
                 list[i] = merge(list[i], incoming)
                 return true
+            }
+        }
+        // Setting "Wi-Fi + Password Merge": same name AND same password means one record.
+        if (mergeByNameAndPassword) {
+            for (i in list.indices) {
+                if (sameNameAndPassword(list[i], incoming)) {
+                    list[i] = mergeKeepingMore(list[i], incoming)
+                    return true
+                }
             }
         }
         list.add(incoming)
@@ -647,13 +860,14 @@ object VaultLogic {
     fun importInto(
         list: MutableList<WifiRecord>,
         incoming: List<WifiRecord>,
-        fillMissingWps: Boolean
+        fillMissingWps: Boolean,
+        mergeByNameAndPassword: Boolean = false
     ): ImportResult {
         var added = 0
         var updated = 0
         for (r in incoming) {
             if (r.isEmpty) continue
-            if (addOrMerge(list, r, fillMissingWps)) updated++ else added++
+            if (addOrMerge(list, r, fillMissingWps, mergeByNameAndPassword)) updated++ else added++
         }
         return ImportResult(added, updated, incoming.size)
     }

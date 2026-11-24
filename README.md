@@ -35,10 +35,23 @@ Empty fields are left out. Records are separated by one blank line. MAC is upper
 
 ## Duplicate rule (strict)
 
-Two records are duplicates only when MAC and WPS are both present and equal. SSID or PASS alone never count.
-One extra option, **Fill missing WPS on same MAC** (default ON): an old record with a MAC but no WPS is updated
-when a new record has the same MAC and a WPS. Updating keeps old values, fills only with non-blank new values,
-appends the new source and refreshes the time.
+A MAC address is the hardware, so the same MAC is treated as the same access point:
+
+* same MAC and same 8-digit WPS PIN → duplicate, one record;
+* same MAC and different PINs → two records (two different findings);
+* same MAC and no PIN on either side → duplicate, never saved twice;
+* same MAC with a PIN on one side only → the PIN is filled in (option **Fill missing WPS on same MAC**, default ON);
+* identical four-line notes → duplicate, so reading the same picture again never adds a second note.
+
+A network name alone (SSID) never makes a record a duplicate.
+
+## Wi-Fi + Password Merge (option, default ON)
+
+When two saved records have the **same network name AND the same password**, they become one record:
+the fuller record is kept, the one with less information is removed, and blanks in the kept record are
+filled from the other one. The same name with a different password, or the same password under a
+different name, never merges. The option is in Settings and applies to new scans, OCR imports,
+pastes, backups and to the list that is already saved (merged once when the option is turned on).
 
 ## Choices made where the plan was unclear (simplifications)
 
@@ -53,6 +66,9 @@ appends the new source and refreshes the time.
 * Share-to-app: pictures shared from Google Photos / Gallery / Files (Share button -> Wi-Fi Vault) are read the same way as OCR import.
 * Pictures the OCR step could not read are kept in a "Failed" list with a View picture button and an Add manually button, which opens a blank record noting which picture it came from.
 * Scan / router text: when the OCR text or the pasted text contains `Associated with <MAC>`, `WPS PIN:`, `WPA PSK:` or `AP SSID:`, the values are saved as ONE note in exactly that four-line form (`MAC ADD`, `WPS PIN`, `WPA PSK`, `AP SSID`), with `Not found` for anything missing. This is plain text copying: nothing is checked, nothing is contacted, no network device is spoken to. Ordinary notes (`SSID: ... / PASS: ...`) are still read by the normal parser.
+* A WPS PIN is only accepted when it is exactly eight digits: `WPS PIN: Scanning`, `Trying PIN` or any other text stays `Not found` instead of being stored as a PIN. MACs are only accepted as a real 12-hex-digit address (`AA:BB:CC:DD:EE:FF`, `aa-bb-cc-dd-ee-ff`); anything else is `Not found` and is never guessed.
+* Saved Wi-Fi sorts by **A–Z** (network name) or **Time** (newest first), and the list keeps its scroll position, so opening a record and pressing Back returns to the same place.
+* Editing a main field (Password, WPS PIN, MAC, SSID) rewrites the matching line of the four-line notes on Save, so the notes never keep an old value.
 * One label is enough: a picture showing only `AP SSID:` still becomes a note, the other three lines read `Not found`. Labels are found anywhere in a line, in any letter case, after terminal prefixes like `[+]`, `[*]`, `[-]`, with `:` or `=`, with single or double quotes or no quotes, several on one line, or with the value on the next line. MACs are accepted as `D8:DA:C4:CF:57:22`, `d8-da-c4-cf-57-22` or `D8 DA C4 CF 57 22`, and OCR mix-ups inside a label (`AP SS1D`, `WPS P1N`) are still recognised.
 * Terminal / command-line pictures (Kali and similar): a dark screenshot that gave nothing on the first read is read once more from a bigger, inverted copy (dark text on a light background) before the picture is reported as having no Wi-Fi info. Hex dumps and unrelated log lines are never saved on their own, and reading the same picture again does not create a second note.
 * CI signs every build with one pinned key taken from the repository secrets `WIFI_KEYSTORE_B64`, `WIFI_STORE_PASSWORD`, `WIFI_KEY_ALIAS` and `WIFI_KEY_PASSWORD`, so a new APK installs straight over the previous one. If those secrets are absent the build falls back to the default debug key (a different key per build, which Android refuses to update over).

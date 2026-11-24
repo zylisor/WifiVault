@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -76,6 +77,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _fillMissingWps = MutableStateFlow(prefs.getBoolean("fill_missing_wps", true))
     val fillMissingWps: StateFlow<Boolean> = _fillMissingWps.asStateFlow()
 
+    /** Setting "Wi-Fi + Password Merge": same name AND same password means one record. */
+    private val _mergeByNamePassword = MutableStateFlow(prefs.getBoolean("merge_name_password", true))
+    val mergeByNamePassword: StateFlow<Boolean> = _mergeByNamePassword.asStateFlow()
+
+    /** How the Saved Wi-Fi list is sorted: "time" (newest first) or "az" (by name). */
+    var savedSort: String by mutableStateOf(prefs.getString("saved_sort", "time") ?: "time")
+        private set
+
+    /**
+     * The scroll position of the Saved Wi-Fi list. It lives here, not in the screen, so opening a
+     * record and pressing Back returns to exactly the same place in the list.
+     */
+    val savedListState = LazyListState()
+
     private val _bulk = MutableStateFlow(BulkState())
     val bulk: StateFlow<BulkState> = _bulk.asStateFlow()
 
@@ -85,7 +100,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var screen: Screen by mutableStateOf<Screen>(Screen.Menu)
 
     init {
-        _records.value = store.load()
+        val loaded = store.load().toMutableList()
+        // With the merge setting on, notes that already match are merged once at start-up.
+        if (_mergeByNamePassword.value && VaultLogic.mergeSaved(loaded) > 0) {
+            _records.value = loaded
+            viewModelScope.launch(Dispatchers.IO) { saveNow() }
+        } else {
+            _records.value = loaded
+        }
     }
 
     fun goBack() {
@@ -136,6 +158,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("fill_missing_wps", value).apply()
     }
 
+    fun setMergeByNamePassword(value: Boolean) {
+        _mergeByNamePassword.value = value
+        prefs.edit().putBoolean("merge_name_password", value).apply()
+        if (value) {
+            synchronized(lock) {
+                val list = _records.value.toMutableList()
+                if (VaultLogic.mergeSaved(list) > 0) _records.value = list
+            }
+            persist()
+        }
+    }
+
+    fun setSavedSort(value: String) {
+        savedSort = value
+        prefs.edit().putString("saved_sort", value).apply()
+    }
+
     /* ---------------- saving to disk ---------------- */
 
     suspend fun saveNow() {
@@ -153,9 +192,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Adds records using the strict duplicate rule. Returns (new, updated). */
     fun addIncoming(incoming: List<WifiRecord>, persistNow: Boolean = true): Pair<Int, Int> {
         val fill = _fillMissingWps.value
+        val merge = _mergeByNamePassword.value
         val result = synchronized(lock) {
             val working = _records.value.toMutableList()
-            val r = VaultLogic.importInto(working, incoming, fill)
+            val r = VaultLogic.importInto(working, incoming, fill, merge)
             _records.value = working
             Pair(r.added, r.updated)
         }
