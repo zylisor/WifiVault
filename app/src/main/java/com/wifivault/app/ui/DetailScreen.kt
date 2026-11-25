@@ -52,7 +52,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.core.NoteSync
-import com.wifivault.app.core.Fields
+import com.wifivault.app.core.Feedback
+import com.wifivault.app.core.ManualEntry
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiQr
 import com.wifivault.app.core.WifiRecord
@@ -73,8 +74,18 @@ fun DetailScreen(vm: MainViewModel, id: String) {
     var wps by remember(id) { mutableStateOf(existing?.wps ?: "") }
     var mac by remember(id) { mutableStateOf(existing?.mac ?: "") }
     var notes by remember(id) { mutableStateOf(existing?.notes ?: vm.takePendingNotes()) }
-    // The picture this blank record was opened from, so its details can be read off it.
-    val pictureUri by remember(id) { mutableStateOf(vm.takePendingImage()) }
+    // The picture this record was read from: the one just picked, or the one saved with it.
+    val pickedUri by remember(id) { mutableStateOf(vm.takePendingImage()) }
+    val pictureUri by remember(id) {
+        mutableStateOf(
+            pickedUri ?: existing?.imageUri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+        )
+    }
+    val pictureName by remember(id) {
+        mutableStateOf(
+            if (pickedUri != null) vm.takePendingImageName() else existing?.imageName ?: ""
+        )
+    }
     var favorite by remember(id) { mutableStateOf(existing?.favorite ?: false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var showQr by remember { mutableStateOf(false) }
@@ -100,98 +111,6 @@ fun DetailScreen(vm: MainViewModel, id: String) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (pictureUri != null) {
-                val uri = pictureUri!!
-                val picture = remember(uri) { decodePicture(context, uri) }
-                Text("Picture being added by hand", style = MaterialTheme.typography.titleSmall)
-                var zoom by remember(uri) { mutableStateOf(1f) }
-                var shift by remember(uri) { mutableStateOf(Offset.Zero) }
-                var boxSize by remember(uri) { mutableStateOf(IntSize.Zero) }
-                if (picture != null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clipToBounds()
-                            .onSizeChanged { boxSize = it }
-                            .pointerInput(uri) {
-                                // Two fingers zoom and drag the picture; one finger still scrolls the form.
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        val event = awaitPointerEvent()
-                                        val fingers = event.changes.filter { it.pressed }
-                                        if (fingers.size >= 2) {
-                                            val next = (zoom * event.calculateZoom()).coerceIn(1f, 6f)
-                                            val pan = event.calculatePan()
-                                            val maxX = boxSize.width * (next - 1f) / 2f
-                                            val maxY = boxSize.height * (next - 1f) / 2f
-                                            zoom = next
-                                            shift = if (next <= 1f) {
-                                                Offset.Zero
-                                            } else {
-                                                Offset(
-                                                    (shift.x + pan.x).coerceIn(-maxX, maxX),
-                                                    (shift.y + pan.y).coerceIn(-maxY, maxY)
-                                                )
-                                            }
-                                            fingers.forEach { it.consume() }
-                                        }
-                                    }
-                                }
-                            }
-                    ) {
-                        Image(
-                            bitmap = picture,
-                            contentDescription = "The picture this record is being added from",
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 320.dp)
-                                .graphicsLayer {
-                                    scaleX = zoom
-                                    scaleY = zoom
-                                    translationX = shift.x
-                                    translationY = shift.y
-                                }
-                        )
-                    }
-                    Text(
-                        if (zoom > 1f) {
-                            "Zoomed ${"%.1f".format(zoom)}x. Drag with two fingers to move around."
-                        } else {
-                            "Pinch the picture with two fingers to zoom in on the details."
-                        },
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    if (zoom > 1f) {
-                        TextButton(onClick = {
-                            zoom = 1f
-                            shift = Offset.Zero
-                        }) { Text("Reset zoom") }
-                    }
-                } else {
-                    Text(
-                        "This picture cannot be shown here. Use Open full picture below.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                OutlinedButton(
-                    modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW)
-                                .setDataAndType(uri, "image/*")
-                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
-                            showToast(context, "Could not open this picture. It may no longer be available.")
-                        }
-                    }
-                ) { Text("Open full picture") }
-                Text(
-                    "Read the details from the picture, then type them below.",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
             OutlinedTextField(
                 value = ssid, onValueChange = { ssid = it },
                 label = { Text("SSID (network name)") },
@@ -229,29 +148,32 @@ fun DetailScreen(vm: MainViewModel, id: String) {
                 )
             }
 
+            if (pictureUri != null) {
+                SourceImage(uri = pictureUri!!, name = pictureName, isNew = existing == null)
+            }
+
             Button(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    val macClean = Fields.normalizeMac(mac)
-                    if (mac.isNotBlank() && macClean.isEmpty()) {
-                        showToast(context, "The MAC must look like AA:BB:CC:DD:EE:FF.")
+                    val checked = ManualEntry.check(ssid, pass, wps, mac, savedWps = existing?.wps)
+                    val problem = checked.error
+                    if (problem != null) {
+                        showToast(context, problem)
                     } else {
                         val base = existing ?: WifiRecord(id = id, source = Sources.MANUAL)
                         val updated = base.copy(
-                            ssid = ssid.trim(),
-                            pass = pass.trim(),
-                            wps = Fields.normalizeWps(wps),
-                            mac = macClean,
-                            notes = NoteSync.apply(notes, ssid.trim(), pass.trim(), Fields.normalizeWps(wps), macClean),
-                            favorite = favorite
+                            ssid = checked.ssid,
+                            pass = checked.pass,
+                            wps = checked.wps,
+                            mac = checked.mac,
+                            notes = NoteSync.apply(notes, checked.ssid, checked.pass, checked.wps, checked.mac),
+                            favorite = favorite,
+                            imageUri = pictureUri?.toString() ?: "",
+                            imageName = pictureName
                         )
-                        if (updated.isEmpty) {
-                            showToast(context, "Enter at least one field first.")
-                        } else {
-                            vm.saveRecord(updated)
-                            showToast(context, "Saved.")
-                            vm.goBack()
-                        }
+                        val result = vm.saveRecord(updated)
+                        showToast(context, Feedback.manual(result))
+                        vm.goBack()
                     }
                 }
             ) { Text("Save") }
@@ -360,6 +282,111 @@ fun DetailScreen(vm: MainViewModel, id: String) {
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
             }
+        )
+    }
+}
+
+/**
+ * The picture this record was read from, shown just above the Save button. When the user has
+ * deleted that picture in the meantime, the record says so instead of showing an empty box.
+ */
+@Composable
+private fun SourceImage(uri: Uri, name: String, isNew: Boolean) {
+    val context = LocalContext.current
+    val picture = remember(uri) { decodePicture(context, uri) }
+
+    Text(
+        if (name.isNotBlank()) "Source image: $name" else "Source image",
+        style = MaterialTheme.typography.titleSmall
+    )
+    if (picture == null) {
+        Text("Image source deleted", style = MaterialTheme.typography.bodyMedium)
+        Text(
+            "The picture this record was read from is no longer on the phone. " +
+                "The saved details above are not affected.",
+            style = MaterialTheme.typography.bodySmall
+        )
+    } else {
+        var zoom by remember(uri) { mutableStateOf(1f) }
+        var shift by remember(uri) { mutableStateOf(Offset.Zero) }
+        var boxSize by remember(uri) { mutableStateOf(IntSize.Zero) }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clipToBounds()
+                .onSizeChanged { boxSize = it }
+                .pointerInput(uri) {
+                    // Two fingers zoom and drag the picture; one finger still scrolls the form.
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val fingers = event.changes.filter { it.pressed }
+                            if (fingers.size >= 2) {
+                                val next = (zoom * event.calculateZoom()).coerceIn(1f, 6f)
+                                val pan = event.calculatePan()
+                                val maxX = boxSize.width * (next - 1f) / 2f
+                                val maxY = boxSize.height * (next - 1f) / 2f
+                                zoom = next
+                                shift = if (next <= 1f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        (shift.x + pan.x).coerceIn(-maxX, maxX),
+                                        (shift.y + pan.y).coerceIn(-maxY, maxY)
+                                    )
+                                }
+                                fingers.forEach { it.consume() }
+                            }
+                        }
+                    }
+                }
+        ) {
+            Image(
+                bitmap = picture,
+                contentDescription = "The picture this record was read from",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .graphicsLayer {
+                        scaleX = zoom
+                        scaleY = zoom
+                        translationX = shift.x
+                        translationY = shift.y
+                    }
+            )
+        }
+        Text(
+            if (zoom > 1f) {
+                "Zoomed ${"%.1f".format(zoom)}x. Drag with two fingers to move around."
+            } else {
+                "Pinch the picture with two fingers to zoom in on the details."
+            },
+            style = MaterialTheme.typography.bodySmall
+        )
+        if (zoom > 1f) {
+            TextButton(onClick = {
+                zoom = 1f
+                shift = Offset.Zero
+            }) { Text("Reset zoom") }
+        }
+        OutlinedButton(
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW)
+                        .setDataAndType(uri, "image/*")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    context.startActivity(intent)
+                } catch (e: Exception) {
+                    showToast(context, "Could not open this picture. It may no longer be available.")
+                }
+            }
+        ) { Text("Open full picture") }
+        Text(
+            if (isNew) "Read the details from the picture, then type them below."
+            else "Check the details against the picture, then Save any change.",
+            style = MaterialTheme.typography.bodySmall
         )
     }
 }

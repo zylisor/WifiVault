@@ -28,7 +28,9 @@ class VaultStore(private val file: File) {
                         source = o.optString("source", ""),
                         timestamp = o.optLong("timestamp", System.currentTimeMillis()),
                         notes = o.optString("notes", ""),
-                        favorite = o.optBoolean("favorite", false)
+                        favorite = o.optBoolean("favorite", false),
+                        imageUri = o.optString("imageUri", ""),
+                        imageName = o.optString("imageName", "")
                     )
                 )
             }
@@ -56,6 +58,8 @@ class VaultStore(private val file: File) {
             o.put("timestamp", r.timestamp)
             o.put("notes", r.notes)
             o.put("favorite", r.favorite)
+            o.put("imageUri", r.imageUri)
+            o.put("imageName", r.imageName)
             arr.put(o)
         }
         val text = arr.toString()

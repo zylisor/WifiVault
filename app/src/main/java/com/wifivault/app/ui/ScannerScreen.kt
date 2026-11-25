@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.core.Fields
+import com.wifivault.app.core.Feedback
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.scan.ScanItem
@@ -212,14 +213,19 @@ fun ScannerScreen(vm: MainViewModel) {
                         OutlinedButton(
                             enabled = !added.contains(item.bssid),
                             onClick = {
+                                // Name and MAC only: the scanner never knows a password or a PIN.
                                 val record = WifiRecord(
                                     ssid = item.ssid,
-                                    mac = Fields.normalizeMac(item.bssid),
+                                    mac = Fields.parseMacValue(item.bssid),
                                     source = Sources.SCANNER
                                 )
-                                vm.addIncoming(listOf(record))
-                                added.add(item.bssid)
-                                showToast(context, "Added to the vault.")
+                                val counts = vm.addIncoming(listOf(record))
+                                if (counts.first + counts.second == 0) {
+                                    showToast(context, "Nothing was saved: this network has no name and no valid MAC.")
+                                } else {
+                                    added.add(item.bssid)
+                                    showToast(context, Feedback.single(counts.first, counts.second))
+                                }
                             }
                         ) { Text(if (added.contains(item.bssid)) "Added" else "Add to Vault") }
                     }

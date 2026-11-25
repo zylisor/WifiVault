@@ -13,6 +13,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wifivault.app.core.ImportResult
 import com.wifivault.app.core.NoteParser
+import com.wifivault.app.core.SaveResult
+import com.wifivault.app.core.SavedSort
 import com.wifivault.app.core.VaultLogic
 import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.data.VaultStore
@@ -46,6 +48,9 @@ sealed class Screen {
 }
 
 data class FailedImage(val name: String, val uri: Uri)
+
+/** Where the Saved Wi-Fi list was when a record was opened: the first visible record and its offset. */
+data class SavedPosition(val recordId: String?, val offset: Int, val index: Int)
 
 data class BulkState(
     val total: Int = 0,
@@ -82,7 +87,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val mergeByNamePassword: StateFlow<Boolean> = _mergeByNamePassword.asStateFlow()
 
     /** How the Saved Wi-Fi list is sorted: "time" (newest first) or "az" (by name). */
-    var savedSort: String by mutableStateOf(prefs.getString("saved_sort", "time") ?: "time")
+    var savedSort: String by mutableStateOf(SavedSort.normalize(prefs.getString("saved_sort", SavedSort.TIME)))
+        private set
+
+    /** True when the chosen sort is turned around: Z-A instead of A-Z, oldest instead of newest first. */
+    var savedSortReversed: Boolean by mutableStateOf(prefs.getBoolean("saved_sort_reversed", false))
         private set
 
     /**
@@ -90,6 +99,53 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * record and pressing Back returns to exactly the same place in the list.
      */
     val savedListState = LazyListState()
+
+    /**
+     * The search text and the Favorites-only filter of the Saved Wi-Fi list. They live here, like the
+     * scroll state, so they are still the same after opening a record and pressing Back (and after
+     * rotating the phone). Otherwise the scroll position would belong to a different list.
+     */
+    var savedQuery: String by mutableStateOf("")
+        private set
+    var savedOnlyFavorites: Boolean by mutableStateOf(false)
+        private set
+
+    fun setSavedQuery(value: String) {
+        savedQuery = value
+    }
+
+    fun setSavedOnlyFavorites(value: Boolean) {
+        savedOnlyFavorites = value
+    }
+
+    /** Set when a record is opened FROM the list, read once when the list comes back. */
+    private var savedPosition: SavedPosition? = null
+
+    /** The list calls this just before it opens a record (or "+ Add manually"). */
+    fun rememberSavedPosition(recordId: String?, offset: Int, index: Int) {
+        savedPosition = SavedPosition(recordId, offset, index)
+    }
+
+    /** Returns the remembered position once, and forgets it. */
+    fun takeSavedPosition(): SavedPosition? {
+        val p = savedPosition
+        savedPosition = null
+        return p
+    }
+
+    /** A new visit of the list: top of the list, empty search, Favorites off (the sort stays). */
+    private fun resetSavedView() {
+        savedQuery = ""
+        savedOnlyFavorites = false
+        savedPosition = null
+        savedListState.requestScrollToItem(0, 0)
+    }
+
+    /** The Menu card "Saved Wi-Fi": a fresh visit. */
+    fun openSaved() {
+        resetSavedView()
+        screen = Screen.Saved
+    }
 
     private val _bulk = MutableStateFlow(BulkState())
     val bulk: StateFlow<BulkState> = _bulk.asStateFlow()
@@ -111,7 +167,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun goBack() {
-        screen = if (screen is Screen.Detail) Screen.Saved else Screen.Menu
+        if (screen is Screen.Detail) {
+            // A record opened from the Saved list is a RETURN: the list shows the same search,
+            // filter and position again (the list restores them). A record opened from somewhere
+            // else (the OCR lists) did not come from the list, so the list is shown fresh.
+            if (savedPosition == null) resetSavedView()
+            screen = Screen.Saved
+        } else {
+            screen = Screen.Menu
+        }
     }
 
     /** Set just before opening a blank record, so Detail can start with a helpful note. */
@@ -129,11 +193,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var pendingImage: Uri? = null
         private set
 
+    /** The file name of the picture above, shown next to it on the details screen. */
+    var pendingImageName: String = ""
+        private set
+
     /** Reads and clears the picture set above. Call this once when a new (blank) record screen opens. */
     fun takePendingImage(): Uri? {
         val u = pendingImage
         pendingImage = null
         return u
+    }
+
+    /** Reads and clears the file name of the picture above. */
+    fun takePendingImageName(): String {
+        val n = pendingImageName
+        pendingImageName = ""
+        return n
     }
 
     /**
@@ -143,6 +218,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun openManualAddFor(image: FailedImage) {
         pendingNotes = "From screenshot: ${image.name}"
         pendingImage = image.uri
+        pendingImageName = image.name
         screen = Screen.Detail(UUID.randomUUID().toString())
     }
 
@@ -170,9 +246,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Chooses A-Z or Time. Tapping the sort that is already selected turns it around (Z-A, oldest
+     * first); choosing the other one starts again with its normal direction. This only changes how
+     * the list is shown: no record is touched and vault.json is not written.
+     */
     fun chooseSavedSort(value: String) {
-        savedSort = value
-        prefs.edit().putString("saved_sort", value).apply()
+        val chosen = SavedSort.normalize(value)
+        if (chosen == savedSort) {
+            savedSortReversed = !savedSortReversed
+        } else {
+            savedSort = chosen
+            savedSortReversed = false
+        }
+        prefs.edit()
+            .putString("saved_sort", savedSort)
+            .putBoolean("saved_sort_reversed", savedSortReversed)
+            .apply()
     }
 
     /* ---------------- saving to disk ---------------- */
@@ -203,8 +293,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return result
     }
 
-    /** Saves an edited record, or adds a new one (new ones follow the duplicate rule). */
-    fun saveRecord(record: WifiRecord) {
+    /**
+     * Saves an edited record, or adds a new one (new ones follow the duplicate rule).
+     * Tells the caller what happened: an existing record was edited, a new record was added, or the
+     * new record matched a saved one and was merged into it.
+     */
+    fun saveRecord(record: WifiRecord): SaveResult {
         val exists = synchronized(lock) {
             val list = _records.value.toMutableList()
             val index = list.indexOfFirst { it.id == record.id }
@@ -216,7 +310,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 false
             }
         }
-        if (exists) persist() else addIncoming(listOf(record))
+        if (exists) {
+            persist()
+            return SaveResult.EDITED
+        }
+        val counts = addIncoming(listOf(record))
+        return if (counts.second > 0) SaveResult.MERGED else SaveResult.NEW
     }
 
     fun delete(id: String) {
@@ -296,15 +395,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 for ((index, uri) in uris.withIndex()) {
                     ensureActive()
+                    // Try to keep the picture readable after a restart, so its record can show it.
+                    rememberReadPermission(uri)
+                    val name = displayName(uri)
                     try {
                         val result = reader.readWifi(uri)
-                        if (result.records.isEmpty()) {
+                        // Only records that hold something count; a picture with none is "No info".
+                        val usable = result.records.filter { !it.isEmpty }
+                        if (usable.isEmpty()) {
                             s = s.copy(
                                 noInfo = s.noInfo + 1,
-                                noInfoItems = s.noInfoItems + FailedImage(displayName(uri), uri)
+                                noInfoItems = s.noInfoItems + FailedImage(name, uri)
                             )
                         } else {
-                            val counts = addIncoming(result.records, persistNow = false)
+                            // Remember which picture each record came from, for the details screen.
+                            val withImage = usable.map {
+                                it.copy(imageUri = uri.toString(), imageName = name)
+                            }
+                            val counts = addIncoming(withImage, persistNow = false)
                             s = s.copy(added = s.added + counts.first, updated = s.updated + counts.second)
                         }
                     } catch (e: CancellationException) {
@@ -312,7 +420,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     } catch (e: Throwable) {
                         s = s.copy(
                             failed = s.failed + 1,
-                            failedItems = s.failedItems + FailedImage(displayName(uri), uri)
+                            failedItems = s.failedItems + FailedImage(name, uri)
                         )
                     }
                     s = s.copy(done = index + 1)
@@ -332,5 +440,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopBulk() {
         bulkJob?.cancel()
+    }
+
+    /**
+     * Asks Android to keep the picked picture readable after a restart. The picture stays the
+     * user's own file: nothing is copied, so deleting it later is visible on the record.
+     */
+    private fun rememberReadPermission(uri: Uri) {
+        try {
+            appContext.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (e: Exception) {
+            // The picker gave no lasting permission. The picture is still shown right away.
+        }
     }
 }

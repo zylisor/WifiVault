@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.core.Csv
 import com.wifivault.app.core.NoteParser
+import com.wifivault.app.core.Feedback
 import com.wifivault.app.core.Sources
 import com.wifivault.app.data.FileIo
 import kotlinx.coroutines.launch
@@ -169,11 +170,7 @@ fun PasteScreen(vm: MainViewModel) {
                 enabled = text.isNotBlank(),
                 onClick = {
                     val r = vm.importText(text, Sources.NOTE)
-                    result = if (r.found == 0) {
-                        "No Wi-Fi information found in this text."
-                    } else {
-                        "${r.added} new, ${r.updated} updated"
-                    }
+                    result = Feedback.importMessage(r)
                 }
             ) { Text("Import") }
             if (result.isNotEmpty()) {

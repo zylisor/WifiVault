@@ -47,7 +47,9 @@ class MainActivity : ComponentActivity() {
         setContent {
             WifiVaultApp(vm = vm, activity = this)
         }
-        handleShareIntent(intent)
+        // Only the very first start handles the shared pictures. After a rotation (or Android
+        // re-creating the screen) the same intent is still there, and must not import them again.
+        if (savedInstanceState == null) handleShareIntent(intent)
         // Make sure the automatic backup is still scheduled the way Settings says it should be.
         BackupManager.scheduleOrCancel(applicationContext)
     }
@@ -65,6 +67,8 @@ class MainActivity : ComponentActivity() {
      */
     private fun handleShareIntent(intent: Intent?) {
         if (intent == null) return
+        // Opening the app again from the recent-apps list replays the old share intent: ignore it.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
         val uris: List<Uri> = when (intent.action) {
             Intent.ACTION_SEND -> {
                 val uri = if (Build.VERSION.SDK_INT >= 33) {

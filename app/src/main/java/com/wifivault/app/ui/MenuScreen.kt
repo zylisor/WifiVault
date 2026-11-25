@@ -39,7 +39,7 @@ fun MenuScreen(vm: MainViewModel) {
         MenuCard("Scanner", "Scan nearby Wi-Fi networks") { vm.screen = Screen.Scanner }
         MenuCard("QR Scanner", "Scan a Wi-Fi QR code with the camera or from a picture") { vm.screen = Screen.Qr }
         MenuCard("OCR / Screenshot Import", "Read Wi-Fi info from screenshots, one or hundreds") { vm.screen = Screen.Ocr }
-        MenuCard("Saved Wi-Fi", "Search, edit, favorite, make QR codes") { vm.screen = Screen.Saved }
+        MenuCard("Saved Wi-Fi", "Search, edit, favorite, make QR codes") { vm.openSaved() }
         MenuCard("Copy All to Note", "Copy every record as text, or save a .txt / .csv file") { vm.screen = Screen.CopyAll }
         MenuCard("Paste / Import from Note", "Restore records from text or a file") { vm.screen = Screen.Paste }
         MenuCard("Wi-Fi Migration", "How to move your Wi-Fi to a new phone") { vm.screen = Screen.Migration }

@@ -11,6 +11,8 @@ class BackupWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         try {
+            // No backup folder chosen yet: there is nothing to do, so do not retry again and again.
+            if (BackupManager.getFolder(applicationContext) == null) return@withContext Result.success()
             val wrote = BackupManager.runBackupNow(applicationContext)
             if (wrote) Result.success() else Result.retry()
         } catch (e: Exception) {

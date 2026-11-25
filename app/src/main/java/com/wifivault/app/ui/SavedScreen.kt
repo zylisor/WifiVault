@@ -19,18 +19,21 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.Screen
+import com.wifivault.app.core.SavedSort
+import com.wifivault.app.core.resolveRestoreIndex
 import com.wifivault.app.core.WifiRecord
+import kotlinx.coroutines.launch
 import java.util.UUID
 
 /**
@@ -41,11 +44,14 @@ import java.util.UUID
 @Composable
 fun SavedScreen(vm: MainViewModel) {
     val records by vm.records.collectAsState()
-    var query by remember { mutableStateOf("") }
-    var onlyFavorites by remember { mutableStateOf(false) }
+    val query = vm.savedQuery
+    val onlyFavorites = vm.savedOnlyFavorites
     val sort = vm.savedSort
+    val reversed = vm.savedSortReversed
+    val scope = rememberCoroutineScope()
 
-    val shown = remember(records, query, onlyFavorites, sort) {
+    // Search and Favorites first, the sort last, so a filtered list is sorted too.
+    val shown = remember(records, query, onlyFavorites, sort, reversed) {
         val q = query.trim().lowercase()
         val qMac = q.replace(":", "").replace("-", "")
         val filtered = records
@@ -58,13 +64,27 @@ fun SavedScreen(vm: MainViewModel) {
                     it.mac.lowercase().contains(q) ||
                     (qMac.isNotEmpty() && it.mac.replace(":", "").lowercase().contains(qMac))
             }
-        if (sort == "az") {
-            filtered.sortedWith(
-                compareBy(String.CASE_INSENSITIVE_ORDER) { if (it.ssid.isBlank()) "\uFFFF" else it.ssid }
-            )
-        } else {
-            filtered.sortedByDescending { it.timestamp }
-        }
+        SavedSort.sort(filtered, sort, reversed)
+    }
+
+    // Coming back from a record: scroll to the record that was at the top (found by its id, so the
+    // place is right even if the list changed meanwhile). This only does something when a record
+    // was opened from this list; a fresh visit from the Menu has nothing to restore.
+    LaunchedEffect(Unit) {
+        val position = vm.takeSavedPosition() ?: return@LaunchedEffect
+        val ids = shown.map { it.id }
+        if (ids.isEmpty()) return@LaunchedEffect
+        val index = resolveRestoreIndex(ids, position.recordId, position.index)
+        val found = position.recordId != null && ids[index] == position.recordId
+        vm.savedListState.scrollToItem(index, if (found) position.offset else 0)
+    }
+
+    // Remembers where the list is, then opens the record.
+    fun openDetail(id: String) {
+        val state = vm.savedListState
+        val index = state.firstVisibleItemIndex
+        vm.rememberSavedPosition(shown.getOrNull(index)?.id, state.firstVisibleItemScrollOffset, index)
+        vm.screen = Screen.Detail(id)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -76,7 +96,11 @@ fun SavedScreen(vm: MainViewModel) {
         ) {
             OutlinedTextField(
                 value = query,
-                onValueChange = { query = it },
+                onValueChange = {
+                    vm.setSavedQuery(it)
+                    // A different search is a different list: start at the top.
+                    scope.launch { vm.savedListState.scrollToItem(0) }
+                },
                 label = { Text("Search name, password, WPS or MAC") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
@@ -84,7 +108,10 @@ fun SavedScreen(vm: MainViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FilterChip(
                     selected = onlyFavorites,
-                    onClick = { onlyFavorites = !onlyFavorites },
+                    onClick = {
+                        vm.setSavedOnlyFavorites(!onlyFavorites)
+                        scope.launch { vm.savedListState.scrollToItem(0) }
+                    },
                     label = { Text("★ Favorites only") }
                 )
                 Spacer(modifier = Modifier.width(12.dp))
@@ -93,20 +120,34 @@ fun SavedScreen(vm: MainViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Sort:", style = MaterialTheme.typography.bodyMedium)
                 Spacer(modifier = Modifier.width(8.dp))
+                val azSelected = sort == SavedSort.AZ
                 FilterChip(
-                    selected = sort == "az",
-                    onClick = { vm.chooseSavedSort("az") },
-                    label = { Text("A–Z") }
+                    selected = azSelected,
+                    onClick = {
+                        vm.chooseSavedSort(SavedSort.AZ)
+                        // A new order makes the old scroll position meaningless: start at the top.
+                        scope.launch { vm.savedListState.scrollToItem(0) }
+                    },
+                    label = { Text(if (!azSelected) "A–Z" else if (reversed) "Z–A ↓" else "A–Z ↑") }
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 FilterChip(
-                    selected = sort != "az",
-                    onClick = { vm.chooseSavedSort("time") },
-                    label = { Text("Time") }
+                    selected = !azSelected,
+                    onClick = {
+                        vm.chooseSavedSort(SavedSort.TIME)
+                        scope.launch { vm.savedListState.scrollToItem(0) }
+                    },
+                    label = {
+                        Text(if (azSelected) "Time" else if (reversed) "Time: Oldest ↑" else "Time: Newest ↓")
+                    }
                 )
             }
+            Text(
+                "Tap the chosen sort again to reverse it.",
+                style = MaterialTheme.typography.bodySmall
+            )
             Button(
-                onClick = { vm.screen = Screen.Detail(UUID.randomUUID().toString()) },
+                onClick = { openDetail(UUID.randomUUID().toString()) },
                 modifier = Modifier.fillMaxWidth()
             ) { Text("+ Add manually") }
         }
@@ -132,7 +173,7 @@ fun SavedScreen(vm: MainViewModel) {
             items(shown, key = { it.id }) { r ->
                 RecordRow(
                     record = r,
-                    onOpen = { vm.screen = Screen.Detail(r.id) },
+                    onOpen = { openDetail(r.id) },
                     onStar = { vm.toggleFavorite(r.id) }
                 )
             }

@@ -35,23 +35,44 @@ Empty fields are left out. Records are separated by one blank line. MAC is upper
 
 ## Duplicate rule (strict)
 
-A MAC address is the hardware, so the same MAC is treated as the same access point:
+A MAC address is the hardware, so the same MAC is treated as the same access point. The rules run in this order:
 
-* same MAC and same 8-digit WPS PIN → duplicate, one record;
-* same MAC and different PINs → two records (two different findings);
-* same MAC and no PIN on either side → duplicate, never saved twice;
-* same MAC with a PIN on one side only → the PIN is filled in (option **Fill missing WPS on same MAC**, default ON);
-* identical four-line notes → duplicate, so reading the same picture again never adds a second note.
+1. identical four-line notes (ignoring letter case and outer spaces) → duplicate, so reading the same picture
+   again never adds a second note (identical free-text notes such as "guest" do not make two networks duplicates);
+2. no valid MAC on either side → never a duplicate (a blank MAC never equals another blank MAC);
+3. different MACs → not a duplicate;
+4. same MAC and a WPS PIN on both sides: same PIN → duplicate, different PINs → two records (two findings);
+5. same MAC and no PIN on either side → duplicate, never saved twice;
+6. same MAC with a PIN on one side only → duplicate and the PIN is filled in (option **Fill missing WPS on same
+   MAC**, default ON); with the option OFF → two records.
 
-A network name alone (SSID) never makes a record a duplicate.
+MACs are compared as 12 hex digits, so `AA:BB:CC:DD:EE:FF`, `aa-bb-cc-dd-ee-ff` and `aabbccddeeff` are the same MAC.
+A WPS PIN is compared as digits only; blank, "Not found", "None" or other text means no PIN.
+A network name, password, source or time never decides a duplicate.
+
+When a duplicate is found the saved record is kept (with its id): only its blanks are filled from the new one, a
+saved value is never overwritten, sources are joined, the newer time is used and favorite is kept if either was a
+favorite. Four-line notes are rebuilt once from the final fields (never two blocks); free-text notes are appended
+only when the new text is not already inside. It counts as "updated", not "new". The check always runs against the
+list already in memory, so pictures of the same router in one bulk import collapse too.
 
 ## Wi-Fi + Password Merge (option, default ON)
 
 When two saved records have the **same network name AND the same password**, they become one record:
-the fuller record is kept, the one with less information is removed, and blanks in the kept record are
-filled from the other one. The same name with a different password, or the same password under a
-different name, never merges. The option is in Settings and applies to new scans, OCR imports,
-pastes, backups and to the list that is already saved (merged once when the option is turned on).
+
+* Name is compared trimmed and ignoring letter case; password exactly (case-sensitive, outer spaces trimmed).
+* A blank value or the text "Not found" never merges (blank does not equal blank).
+* The record with more real information (name, password, WPS PIN, MAC; notes are not counted) is kept.
+  On a tie the older, already saved record is kept. The kept record keeps its original id.
+* Blanks in the kept record are filled from the other one (a real value is never overwritten); sources are
+  joined, the newer time is used, and favorite is kept if either was a favorite.
+* The four-line notes of the kept record are rewritten from its final fields, so a MAC from one record never
+  sits next to "MAC ADD: Not found" from the other. Notes without those four lines are left as they were.
+* The same name with a different password, or the same password under a different name, never merges.
+* Runs only when the option is ON: for every new record (scanner, QR, OCR single / bulk / share, paste, import,
+  backup restore, manual add), once at start-up, and once when the option is switched from OFF to ON.
+  Switching it OFF does not split records that were already merged. Editing a saved record by hand does not
+  trigger a merge by itself.
 
 ## Choices made where the plan was unclear (simplifications)
 
@@ -65,11 +86,14 @@ pastes, backups and to the list that is already saved (merged once when the opti
 * The INTERNET permission is explicitly removed in the manifest in case a library tries to add it.
 * Share-to-app: pictures shared from Google Photos / Gallery / Files (Share button -> Wi-Fi Vault) are read the same way as OCR import.
 * Pictures the OCR step could not read are kept in a "Failed" list with a View picture button and an Add manually button, which opens a blank record noting which picture it came from.
-* Scan / router text: when the OCR text or the pasted text contains `Associated with <MAC>`, `WPS PIN:`, `WPA PSK:` or `AP SSID:`, the values are saved as ONE note in exactly that four-line form (`MAC ADD`, `WPS PIN`, `WPA PSK`, `AP SSID`), with `Not found` for anything missing. This is plain text copying: nothing is checked, nothing is contacted, no network device is spoken to. Ordinary notes (`SSID: ... / PASS: ...`) are still read by the normal parser.
-* A WPS PIN is only accepted when it is exactly eight digits: `WPS PIN: Scanning`, `Trying PIN` or any other text stays `Not found` instead of being stored as a PIN. MACs are only accepted as a real 12-hex-digit address (`AA:BB:CC:DD:EE:FF`, `aa-bb-cc-dd-ee-ff`); anything else is `Not found` and is never guessed.
-* Saved Wi-Fi sorts by **A–Z** (network name) or **Time** (newest first), and the list keeps its scroll position, so opening a record and pressing Back returns to the same place.
+* **The 5 input types all end in the same pipeline** (parse, validate, drop empty results, duplicate check, Wi-Fi + Password Merge if ON, save): every new record goes through `MainViewModel.addIncoming`. Source labels: live camera QR = `QR`; QR read from a picture (Gallery button, or inside an OCR / folder / shared picture) = `Image QR`; OCR screenshots = `OCR`; pasted text, a .txt/.csv file or a backup restore = `Note` (a CSV row keeps its own source column); Add manually = `Manual`; nearby scanner = `Scanner`. A Wi-Fi QR needs a name (`S:`); `T:nopass` means no password, and a missing `T:` keeps the password that is printed. A QR that is not Wi-Fi is shown with Copy and never stored (also in the Batch list). Messages say what really happened: `Saved.`, `Already saved. Your details were added to the existing record.`, `N new, M updated`, `No Wi-Fi information found in this text.`. A picture that only shows something like `WPS PIN: Scanning` gives no record and counts as "No info". Editing an existing record in Detail saves it in place (it is not checked against other records). If a picture holds a Wi-Fi QR and also text with a MAC or PIN, only the QR is read. One pasted scan text is one record, and normal notes mixed with scan labels in one paste give one scan record. With Wi-Fi + Password Merge OFF the same name and password saved twice gives two records.
+* Scan / router text: when the OCR text or the pasted text contains `Associated with <MAC>`, `WPS PIN:`, `WPA PSK:` or `AP SSID:`, the values are saved as ONE note in exactly that four-line form (`MAC ADD`, `WPS PIN`, `WPA PSK`, `AP SSID`), with `Not found` for anything missing. This is plain text copying: nothing is checked, nothing is contacted, no network device is spoken to. Ordinary notes (`SSID: ... / PASS: ...`) are still read by the normal parser, also when they use the `WPS PIN:` alias (a lone `WPS PIN:` label next to SSID / PASS / WPS lines, or repeated, is not a scan note).
+* **WPS PIN (strict):** valid only when it is exactly 8 digits (`09236837`, `'09236837'`, `0923 6837` or `0923-6837`). Fewer or more digits, `Scanning`, `Trying PIN`, `Locked`, `None`, `N/A`, `-` or any other word stays `Not found` (or empty in a normal note); a status word is never stored as a PIN. OCR letters (O, l, I, |, S, B, Z) are corrected only in a value of exactly 8 characters where every character is a digit or one of those letters and at least 4 are real digits (`1234567O` becomes `12345670`; `Scanning` never becomes digits). A `Trying PIN '20560584'` line (on one line) is used only when no `WPS PIN:` label gave a valid PIN. Typing a PIN by hand in the Detail screen follows the same rule (spaces and dashes are removed, then it must be empty or exactly 8 digits); an old PIN already stored on a record you do not change does not block saving.
+* **MAC (strict):** valid only with exactly 12 hex digits, stored as `AA:BB:CC:DD:EE:FF`. Accepted separators: `:` `-` `.` or a single space; with no separator or in Cisco style (`aabb.ccdd.eeee`) it is accepted too, and 12 characters in a row or spaces only after a MAC label (`MAC`, `MAC ADD`, `MAC ADDRESS`, `BSSID`, `Associated with`). Fewer or more than 12 digits, a wrong group size, a non-hex character, `00:00:00:00:00:00` and `FF:FF:FF:FF:FF:FF` stay `Not found`. OCR letters O, l, I, | and S are corrected (at most 3 per MAC) only when every character is hex afterwards. A longer hex dump, a date, a time, an IP address or a version number is never cut down to a MAC. Outside a label only `:` / `-` groups (and Cisco style) are read, and `;` / `.` groups only when they clearly make six pairs. Priority: 1. `Associated with`, 2. a MAC / BSSID label, 3. any MAC written with separators; the first valid one at the highest priority wins.
+* Saved Wi-Fi sorts by **A–Z** or **Time** (default: newest first); the choice is remembered (`saved_sort`). Tap the chosen chip again to reverse it (Z–A, oldest first; key `saved_sort_reversed`). The order is applied after Search and Favorites and only changes what is shown: no record is touched and Copy All, CSV and backups keep the stored order. A–Z compares the trimmed name in lower case, independent of the phone language: names that start with a digit or a symbol (emoji too) come first in plain character order (`!x`, `1net`, `5G-Home`, `_guest`), then names that start with a letter (any script) in plain character order; empty names always go last; equal names are ordered newest first, then by id, so rows never jump. Time ties: name A–Z, then id. Changing the sort scrolls the list to the top. Opening a record and pressing Back (header arrow, gesture, after Save or Delete) returns to the same place: the search text, the Favorites-only filter, the sort and the first visible record with its offset are kept in the view model, and the list scrolls back to that record by its id, so the place is right even if the list changed meanwhile (a renamed record moved, a record was added, deleted or merged); if the record is gone the old position is used, kept inside the list. Opening Saved Wi-Fi from the Menu is a fresh visit: top of the list, empty search, Favorites off (the sort stays). Changing the search, the Favorites filter or the sort scrolls to the top; pressing a star never moves the list. A record opened from the OCR "No info" / "Failed" lists goes back to a fresh Saved list.
 * Editing a main field (Password, WPS PIN, MAC, SSID) rewrites the matching line of the four-line notes on Save, so the notes never keep an old value.
-* One label is enough: a picture showing only `AP SSID:` still becomes a note, the other three lines read `Not found`. Labels are found anywhere in a line, in any letter case, after terminal prefixes like `[+]`, `[*]`, `[-]`, with `:` or `=`, with single or double quotes or no quotes, several on one line, or with the value on the next line. MACs are accepted as `D8:DA:C4:CF:57:22`, `d8-da-c4-cf-57-22` or `D8 DA C4 CF 57 22`, and OCR mix-ups inside a label (`AP SS1D`, `WPS P1N`) are still recognised.
+* **Source picture on the details screen:** just above the Save button the record shows the picture it was read from, with its file name (`Source image: shot1.png`), pinch zoom and Open full picture. The picture reference is saved with the record (`imageUri`, `imageName` in the store) but the picture itself is not copied into the app; if the user deletes that picture later, the same place says `Image source deleted` and the saved details stay. A record with no picture (manual add, live scan, pasted text) shows no picture block. Merging a duplicate keeps the existing picture and only fills a blank one.
+* One label is enough: a picture showing only `AP SSID:` still becomes a note, the other three lines read `Not found`. Labels are found anywhere in a line, in any letter case, with extra or missing spaces, `-` or `_` inside the name (`WPS PIN`, `WPS-PIN`, `WPSPIN`, `WPA-PSK`, `AP-SSID`), after terminal prefixes like `[+]`, `[*]`, `[-]`, `[!]`, `>`, `$`, `#`, with `:` or `=`, with single, double or curly quotes or no quotes, several on one line (each value stops where the next label starts), or with the value on the next line (only when the label line has no value and the next line is not empty and holds no other label). OCR mix-ups inside a label (`AP SS1D`, `WPS P1N`, `WPA P5K`) are still recognised. A BOM, Windows line endings and non-breaking spaces do not matter. `Not found`, `None` and `N/A` are never saved as a password or a name; any other text is kept exactly as written.
 * Terminal / command-line pictures (Kali and similar): a dark screenshot that gave nothing on the first read is read once more from a bigger, inverted copy (dark text on a light background) before the picture is reported as having no Wi-Fi info. Hex dumps and unrelated log lines are never saved on their own, and reading the same picture again does not create a second note.
 * CI signs every build with one pinned key taken from the repository secrets `WIFI_KEYSTORE_B64`, `WIFI_STORE_PASSWORD`, `WIFI_KEY_ALIAS` and `WIFI_KEY_PASSWORD`, so a new APK installs straight over the previous one. If those secrets are absent the build falls back to the default debug key (a different key per build, which Android refuses to update over).
 

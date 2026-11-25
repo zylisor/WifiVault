@@ -25,7 +25,10 @@ data class WifiRecord(
     val source: String = Sources.MANUAL,
     val timestamp: Long = System.currentTimeMillis(),
     val notes: String = "",
-    val favorite: Boolean = false
+    val favorite: Boolean = false,
+    /** The picture this record was read from, kept so the details screen can show it. */
+    val imageUri: String = "",
+    val imageName: String = ""
 ) {
     /** True when the record holds no Wi-Fi information at all. */
     val isEmpty: Boolean
@@ -38,10 +41,47 @@ data class WifiRecord(
 
 object Fields {
     private const val HEX = "0123456789ABCDEF"
+    private const val MAC_SEPARATORS = ":;.- "
 
-    private val macStrict = Regex("[0-9A-Fa-f]{2}(?:[:\\-][0-9A-Fa-f]{2}){5}")
-    private val macLoose = Regex("[0-9A-Za-z|]{2}(?:[:;.\\-][0-9A-Za-z|]{2}){5}")
-    private val eightDigits = Regex("(?<![0-9])[0-9]{8}(?![0-9])")
+    /** The most letters OCR may have mixed up with digits inside one MAC address. */
+    private const val MAX_MAC_FIXES = 3
+
+    private const val ZERO_MAC = "00:00:00:00:00:00"
+    private const val BROADCAST_MAC = "FF:FF:FF:FF:FF:FF"
+
+    /*
+     * MACs written inside free text (no label). Each pattern must stand alone: it may not start in
+     * the middle of a longer run of letters, digits or groups, and it may not continue with another
+     * group or digit. That keeps a longer hex dump (10 groups), a 13-digit run or "WIFI-12-34-..."
+     * from ever being cut down to something that looks like a MAC.
+     */
+    // Six pairs of hex digits joined by ':' or '-'.
+    private val macStrict = Regex(
+        "(?<![0-9A-Za-z])(?<![0-9A-Za-z][:\\-.;])" +
+            "[0-9A-Fa-f]{2}(?:[:\\-][0-9A-Fa-f]{2}){5}" +
+            "(?![0-9A-Za-z])(?![:\\-.;][0-9A-Za-z])"
+    )
+
+    // Cisco style: aabb.ccdd.eeee
+    private val macCisco = Regex(
+        "(?<![0-9A-Za-z.])[0-9A-Fa-f]{4}\\.[0-9A-Fa-f]{4}\\.[0-9A-Fa-f]{4}" +
+            "(?![0-9A-Za-z])(?!\\.[0-9A-Za-z])"
+    )
+
+    // Six pairs joined by ':', ';', '.' or '-', where OCR may have read O/l/I/|/S instead of a digit.
+    private val macLoose = Regex(
+        "(?<![0-9A-Za-z|])(?<![0-9A-Za-z|][:;.\\-])" +
+            "[0-9A-Za-z|]{2}(?:[:;.\\-][0-9A-Za-z|]{2}){5}" +
+            "(?![0-9A-Za-z|])(?![:;.\\-][0-9A-Za-z|])"
+    )
+
+    /*
+     * MACs written right after a label such as "MAC:", "BSSID:" or "Associated with". They must start
+     * at the beginning of the value. Here spaces and no separator at all are allowed as well.
+     */
+    private val valueGrouped = Regex("^[0-9A-Za-z|]{2}(?:[:;.\\- ][0-9A-Za-z|]{2}){5}")
+    private val valueCisco = Regex("^[0-9A-Za-z|]{4}\\.[0-9A-Za-z|]{4}\\.[0-9A-Za-z|]{4}")
+    private val valuePlain = Regex("^[0-9A-Za-z|]{12}")
 
     /** Returns AA:BB:CC:DD:EE:FF, or "" when the text is not a valid MAC address. */
     fun normalizeMac(raw: String): String {
@@ -56,79 +96,163 @@ object Fields {
     /** Keeps digits only. */
     fun normalizeWps(raw: String): String = raw.filter { it in '0'..'9' }
 
-    // Letters that OCR often confuses with hex digits (none of them are hex letters).
-    private fun fixHexLookalikes(s: String): String {
-        val sb = StringBuilder()
-        for (c in s) {
+    /** False for the all-zero and the broadcast address: they are never a real access point. */
+    fun isRealMac(mac: String): Boolean =
+        mac.isNotEmpty() && mac != ZERO_MAC && mac != BROADCAST_MAC
+
+    /**
+     * Text from a picture or the clipboard made safe to read: no BOM, no zero-width characters,
+     * and every kind of non-breaking or special space turned into a normal space.
+     */
+    fun cleanText(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (c in raw) {
             when (c) {
-                'O', 'o' -> sb.append('0')
-                'l', 'I', '|' -> sb.append('1')
-                'S', 's' -> sb.append('5')
+                '\uFEFF', '\u200B', '\u200C', '\u200D', '\u2060' -> {}
+                '\u00A0', '\u2007', '\u202F', '\u2009', '\u200A', '\u2008', '\u2002', '\u2003' -> sb.append(' ')
                 else -> sb.append(c)
             }
         }
         return sb.toString()
     }
 
-    // Letters that OCR often confuses with decimal digits.
-    private fun fixDigitLookalikes(s: String): String {
+    /** A value without the spaces, quotes (also curly ones), backticks and brackets around it. */
+    private fun cleanValue(raw: String): String = raw
+        .trim()
+        .trim('"', '\'', '`', '\u201C', '\u201D', '\u2018', '\u2019', '[', ']', '(', ')', '<', '>', '{', '}')
+        .trim()
+        .trimEnd(',', ';', '|')
+        .trim()
+
+    private fun isHex(c: Char): Boolean = HEX.indexOf(c.uppercaseChar()) >= 0
+
+    /**
+     * Turns the characters of one MAC candidate into AA:BB:CC:DD:EE:FF. The separators are dropped.
+     * Only O/o -> 0, l/I/| -> 1 and S/s -> 5 may be corrected (at most [MAX_MAC_FIXES] of them), and
+     * only when [correct] is true. Every character must be hex afterwards and there must be exactly
+     * 12 of them, so nothing is ever guessed or completed. Returns "" otherwise.
+     */
+    private fun macFromChars(raw: String, correct: Boolean): String {
         val sb = StringBuilder()
-        for (c in s) {
-            when (c) {
-                'O', 'o' -> sb.append('0')
-                'l', 'I', '|' -> sb.append('1')
-                'S', 's' -> sb.append('5')
-                'B' -> sb.append('8')
-                'Z', 'z' -> sb.append('2')
-                else -> sb.append(c)
+        var fixes = 0
+        for (c in raw) {
+            if (MAC_SEPARATORS.indexOf(c) >= 0) continue
+            if (isHex(c)) {
+                sb.append(c.uppercaseChar())
+                continue
             }
+            if (!correct) return ""
+            val fixed = when (c) {
+                'O', 'o' -> '0'
+                'l', 'I', '|' -> '1'
+                'S', 's' -> '5'
+                else -> return ""
+            }
+            sb.append(fixed)
+            fixes++
         }
-        return sb.toString()
+        if (sb.length != 12 || fixes > MAX_MAC_FIXES) return ""
+        val mac = sb.chunked(2).joinToString(":")
+        return if (isRealMac(mac)) mac else ""
     }
 
     /** Finds every valid MAC address inside a text (unique, in order). */
     fun findAllMacs(text: String): List<String> {
         val result = LinkedHashSet<String>()
         for (m in macStrict.findAll(text)) {
-            val mac = normalizeMac(m.value)
+            val mac = macFromChars(m.value, false)
             if (mac.isNotEmpty()) result.add(mac)
         }
         if (result.isEmpty()) {
+            for (m in macCisco.findAll(text)) {
+                val mac = macFromChars(m.value, false)
+                if (mac.isNotEmpty()) result.add(mac)
+            }
+        }
+        if (result.isEmpty()) {
             for (m in macLoose.findAll(text)) {
-                val mac = normalizeMac(fixHexLookalikes(m.value))
+                val mac = macFromChars(m.value, true)
                 if (mac.isNotEmpty()) result.add(mac)
             }
         }
         return result.toList()
     }
 
-    /** Reads the value written after a "MAC:" label. Returns "" when it is not a valid MAC. */
-    fun parseMacValue(value: String): String {
-        val found = findAllMacs(value)
-        if (found.isNotEmpty()) return found[0]
-        val direct = normalizeMac(value)
-        if (direct.isNotEmpty()) return direct
-        return normalizeMac(fixHexLookalikes(value))
-    }
-
-    private fun isDigitsOnly(s: String): Boolean {
-        for (c in s) {
-            if (c !in '0'..'9' && c != ' ' && c != '-') return false
+    /** True when the MAC found at the start of [v] stops there (no more groups or digits follow). */
+    private fun endsCleanly(v: String, end: Int, usedSpace: Boolean): Boolean {
+        if (end >= v.length) return true
+        val c = v[end]
+        if (c.isLetterOrDigit() || c == '|') return false
+        if (c in ":;.-" && end + 1 < v.length && (v[end + 1].isLetterOrDigit() || v[end + 1] == '|')) return false
+        if (usedSpace && c == ' ') {
+            // A seventh group after a space means there are more than 12 hex digits.
+            val rest = v.substring(end + 1)
+            if (rest.length >= 2 && isHex(rest[0]) && isHex(rest[1]) &&
+                (rest.length == 2 || !rest[2].isLetterOrDigit())
+            ) return false
         }
         return true
     }
 
-    /** Reads the value written after a "WPS:" label. Returns digits only, or "". */
-    fun parseWpsValue(value: String): String {
-        val v = value.trim()
+    /**
+     * Reads the value written after a MAC label ("MAC:", "BSSID:", "Associated with"). The MAC must
+     * be at the start of the value: AA:BB:CC:DD:EE:FF, aa-bb-cc-dd-ee-ff, AA BB CC DD EE FF,
+     * AABBCCDDEEFF or aabb.ccdd.eeee. Returns "" when it is not exactly 12 hex digits.
+     */
+    fun parseMacValue(value: String): String {
+        val v = cleanValue(value)
         if (v.isEmpty()) return ""
-        val eight = eightDigits.find(v)
-        if (eight != null) return eight.value
-        if (isDigitsOnly(v)) return normalizeWps(v)
-        val fixed = fixDigitLookalikes(v)
-        val digits = normalizeWps(fixed)
-        val hadRealDigit = v.any { it in '0'..'9' }
-        if (isDigitsOnly(fixed) && digits.length >= 4 && hadRealDigit) return digits
+        for (rx in listOf(valueGrouped, valueCisco, valuePlain)) {
+            val m = rx.find(v) ?: continue
+            if (!endsCleanly(v, m.range.last + 1, m.value.contains(' '))) return ""
+            return macFromChars(m.value, true)
+        }
+        // The value does not start with a MAC: use the first clean MAC written inside it.
+        return findAllMacs(v).firstOrNull() ?: ""
+    }
+
+    /**
+     * Reads the value written after a "WPS:" or "WPS PIN:" label. A PIN is valid ONLY when it is
+     * exactly 8 digits: "09236837", "0923 6837" or "0923-6837" (quotes are ignored). Words such as
+     * "Scanning", "Locked" or "Not found", and any other number of digits, give "".
+     * OCR letters are corrected only in a value of exactly 8 characters where every character is a
+     * digit or O/o, l/I/|, S/s, B, Z/z, and at least 4 of them are real digits.
+     */
+    fun parseWpsValue(value: String): String {
+        val v = cleanValue(value)
+        if (v.isEmpty()) return ""
+
+        // Digits, optionally in groups separated by spaces or dashes.
+        var end = 0
+        while (end < v.length && (v[end] in '0'..'9' || v[end] == ' ' || v[end] == '-')) end++
+        val core = v.substring(0, end).trimEnd(' ', '-')
+        val digits = core.filter { it in '0'..'9' }
+        if (digits.isNotEmpty() && (core.length >= v.length || !v[core.length].isLetterOrDigit())) {
+            return if (digits.length == 8) digits else ""
+        }
+
+        // OCR mix-ups in a value that is otherwise 8 characters of mostly digits.
+        if (v.length == 8) {
+            val sb = StringBuilder()
+            var real = 0
+            for (c in v) {
+                if (c in '0'..'9') {
+                    sb.append(c)
+                    real++
+                } else {
+                    val fixed = when (c) {
+                        'O', 'o' -> '0'
+                        'l', 'I', '|' -> '1'
+                        'S', 's' -> '5'
+                        'B' -> '8'
+                        'Z', 'z' -> '2'
+                        else -> return ""
+                    }
+                    sb.append(fixed)
+                }
+            }
+            if (real >= 4) return sb.toString()
+        }
         return ""
     }
 }
@@ -141,8 +265,9 @@ object Fields {
  * Reads four labels out of raw text (a picture read by OCR, or text typed/pasted by the user)
  * and writes them as ONE plain note.
  *
- * This is only a text extractor: it copies whatever text follows each label. It never checks a
- * value, never connects to anything and never talks to a network device.
+ * This is only a text extractor: it copies whatever text follows each label, and a value is kept
+ * only when it is valid (a real 12-digit MAC, an exact 8-digit PIN). It never connects to anything
+ * and never talks to a network device.
  *
  * Input it understands (label, then ':' or '='):
  *   Associated with D8:DA:C4:CF:57:22   -> MAC ADD
@@ -187,95 +312,72 @@ data class LabelNote(
         const val NOT_FOUND = "Not found"
 
         /**
-         * The MAC after "Associated with". Pictures of terminals show it as
-         * D8:DA:C4:CF:57:22, d8-da-c4-cf-57-22 or D8 DA C4 CF 57 22.
+         * "Associated with <MAC>" and the text that follows it. Pictures of terminals show the MAC
+         * as D8:DA:C4:CF:57:22, d8-da-c4-cf-57-22 or D8 DA C4 CF 57 22.
          */
         private val associated = Regex(
-            "associated\\s+with\\s*[:=]?\\s*([0-9A-Fa-f]{2}(?:[ :.\\-][0-9A-Fa-f]{2}){5})",
+            "associated\\s+with\\s*[:=]?\\s*([^\\r\\n]{0,60})",
             RegexOption.IGNORE_CASE
         )
 
         /**
-         * A label and its ':' or '=', anywhere in a line. Terminal prefixes such as [+], [*]
-         * and [-] and any other text in front of the label are simply ignored, and so is the
-         * layout of the program that printed it.
+         * A label and its ':' or '=', anywhere in a line, with extra or missing spaces, "-" or "_"
+         * inside the name ("WPS PIN", "WPS-PIN", "WPSPIN"), in any letter case. Terminal prefixes such
+         * as [+], [*] and [-] and any other text in front of the label are simply ignored, and so is
+         * the layout of the program that printed it. OCR mix-ups (AP SS1D, WPS P1N, WPA P5K) are
+         * recognised too.
          */
         private val labelHere = Regex(
-            "\\b(AP\\s*SS[I1l]D|WPA\\s*PSK|WPS\\s*P[I1l]N)\\s*[:=]\\s*",
+            "\\b(AP[\\s_\\-]*SS[I1l|]D|WPA[\\s_\\-]*P[S5]K|WPS[\\s_\\-]*P[I1l|]N)\\s*[:=]\\s*",
             RegexOption.IGNORE_CASE
         )
 
         /** The [+], [*], [-] style marker a terminal puts in front of a line. */
         private val terminalMarker = Regex("^(?:\\[[^\\]]{1,6}]\\s*|[>$#]\\s*)+")
 
-        /** A MAC written after a "MAC", "MAC ADD" or "BSSID" label. */
+        /** A MAC written after a "MAC", "MAC ADD", "MAC ADDRESS" or "BSSID" label, and what follows. */
         private val macLabel = Regex(
-            "\\b(?:BSSID|MAC(?:\\s*ADD(?:RESS)?)?)\\s*[:=]\\s*" +
-                "([0-9A-Fa-f]{2}(?:[ :.\\-][0-9A-Fa-f]{2}){5})",
+            "\\b(?:BSSID|MAC(?:[\\s_\\-]*ADD(?:RESS)?)?)\\s*[:=]\\s*([^\\r\\n]{0,60})",
             RegexOption.IGNORE_CASE
         )
 
-        /** Any MAC written with ':' or '-' separators anywhere in the text. */
-        private val colonMac = Regex(
-            "(?<![0-9A-Fa-f])([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})(?![0-9A-Fa-f])"
-        )
-
-        /** A PIN written anywhere as exactly eight digits, like "Trying PIN '20560584'". */
+        /** A PIN written anywhere on ONE line as exactly eight digits, like "Trying PIN '20560584'". */
         private val eightDigitPin = Regex(
-            "\\b(?:WPS\\s*)?PIN\\b\\s*[:=]?\\s*['\"`]?([0-9]{8})(?![0-9])",
+            "\\b(?:WPS[ \\t]*)?PIN\\b[ \\t]*[:=]?[ \\t]*['\"`]?([0-9]{8})(?![0-9])",
             RegexOption.IGNORE_CASE
         )
 
-        private val eightDigitRun = Regex("(?<![0-9])[0-9]{8}(?![0-9])")
+        /** A name / password / WPS line of the ordinary note format ("SSID: ...", "PASS: ...", "WPS: ..."). */
+        private val noteKeyLine = Regex(
+            "^\\s*(?:ssid|essid|password|pass|psk|key|wps)\\s*[:=]",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE)
+        )
 
-        /** Letters OCR often mixes up with digits (only used for eight-digit PINs and MACs). */
-        private fun lookalikeDigits(raw: String): String = buildString {
-            for (c in raw) {
-                when (c) {
-                    'O', 'o', 'D' -> append('0')
-                    'l', 'I', 'i', '|' -> append('1')
-                    'S', 's' -> append('5')
-                    'B' -> append('8')
-                    'Z', 'z' -> append('2')
-                    else -> append(c)
-                }
-            }
-        }
+        /** "Not found", "None" and "N/A" are never data. */
+        private fun isNoValue(v: String): Boolean =
+            v.equals(NOT_FOUND, ignoreCase = true) ||
+                v.equals("none", ignoreCase = true) ||
+                v.equals("n/a", ignoreCase = true)
 
-        /**
-         * A WPS PIN only counts when it really is eight digits. Text such as "Scanning",
-         * "Trying PIN" or "Not found" is never stored as a PIN.
-         */
-        private fun wpsText(raw: String): String {
-            val v = clean(raw)
-            if (v.isEmpty()) return ""
-            val run = eightDigitRun.find(v)
-            if (run != null) return run.value
-            val fixed = lookalikeDigits(v)
-            if (fixed.length == 8 && fixed.all { it in '0'..'9' }) return fixed
-            return ""
-        }
+        /** A PIN only counts when it really is eight digits (see Fields.parseWpsValue). */
+        private fun wpsText(raw: String): String = Fields.parseWpsValue(clean(raw))
 
-        /** The password after "WPA PSK:"; "Not found" is not a password. */
+        /** The password after "WPA PSK:", kept exactly as written; "Not found" is not a password. */
         private fun pskText(raw: String): String {
             val v = clean(raw)
-            if (v.isEmpty()) return ""
-            if (v.equals(NOT_FOUND, ignoreCase = true)) return ""
-            if (v.equals("none", ignoreCase = true)) return ""
-            return v
+            return if (isNoValue(v)) "" else v
         }
 
-        /** The network name after "AP SSID:"; "Not found" is not a name. */
+        /** The network name after "AP SSID:", kept exactly as written; "Not found" is not a name. */
         private fun ssidText(raw: String): String {
             val v = clean(raw)
-            if (v.isEmpty()) return ""
-            if (v.equals(NOT_FOUND, ignoreCase = true)) return ""
-            return v
+            return if (isNoValue(v)) "" else v
         }
 
-        /** "AP SSID", "ap ssid", "AP SS1D" all become APSSID. */
+        /** "AP SSID", "ap-ssid", "AP SS1D", "WPA P5K" all become APSSID / WPAPSK. */
         private fun keyOf(token: String): String =
-            token.uppercase().replace(Regex("[^A-Z0-9]"), "").replace('1', 'I')
+            token.uppercase().replace('|', 'I').replace(Regex("[^A-Z0-9]"), "")
+                .replace('1', 'I').replace('L', 'I').replace('5', 'S')
 
         /** Drops the quotes ('09236837', "09236837"), the spaces and trailing punctuation. */
         private fun clean(raw: String): String = raw
@@ -285,47 +387,72 @@ data class LabelNote(
             .trimEnd(',', ';', '|')
             .trim()
 
-        /** AA:BB:CC:DD:EE:FF out of any separator style, or "" when it is not a MAC. */
-        private fun macText(raw: String): String {
-            val hex = raw.replace(Regex("[^0-9A-Fa-f]"), "").uppercase()
-            if (hex.length != 12) return ""
-            return hex.chunked(2).joinToString(":")
+        /**
+         * The MAC, with this priority: 1. the MAC after "Associated with", 2. a MAC after a MAC /
+         * BSSID label, 3. any MAC written with separators somewhere in the text. The first valid
+         * one at the highest priority wins; pieces of different lines are never combined.
+         */
+        private fun macOf(text: String): String {
+            for (m in associated.findAll(text)) {
+                val mac = Fields.parseMacValue(m.groupValues[1])
+                if (mac.isNotEmpty()) return mac
+            }
+            for (m in macLabel.findAll(text)) {
+                val mac = Fields.parseMacValue(m.groupValues[1])
+                if (mac.isNotEmpty()) return mac
+            }
+            return Fields.findAllMacs(text).firstOrNull() ?: ""
+        }
+
+        /** The MAC after "Associated with" only (it also decides whether the text is a scan text). */
+        private fun associatedMac(text: String): String {
+            for (m in associated.findAll(text)) {
+                val mac = Fields.parseMacValue(m.groupValues[1])
+                if (mac.isNotEmpty()) return mac
+            }
+            return ""
         }
 
         /**
-         * The value written on the next line, for terminal output that wraps a label and its
-         * value:  WPS PIN:  then 09236837 on the line below.
+         * The value written on the next line, for terminal output that wraps a label and its value:
+         * WPS PIN:  then 09236837 on the line below. It is used only when the next line is not empty
+         * and holds no other label.
          */
         private fun valueBelow(lines: List<String>, index: Int): String {
             for (i in index + 1 until lines.size) {
-                val next = lines[i].replace("\uFEFF", "").trim()
+                val next = lines[i].trim()
                 if (next.isEmpty()) return ""
-                if (labelHere.containsMatchIn(next)) return ""
+                if (labelHere.containsMatchIn(next) || macLabel.containsMatchIn(next) ||
+                    associated.containsMatchIn(next)
+                ) return ""
                 return clean(next.replace(terminalMarker, ""))
             }
             return ""
         }
 
-        fun extract(text: String): LabelNote {
+        fun extract(rawText: String): LabelNote {
+            val text = Fields.cleanText(rawText)
+
             // One of the scan labels must be there, so ordinary notes (SSID: / PASS: ...) are
             // still read by the normal parser and never turned into a four-line scan note.
-            val hasScanLabel = associated.containsMatchIn(text) || labelHere.containsMatchIn(text)
-            if (!hasScanLabel) return LabelNote()
+            val found = labelHere.findAll(text).toList()
+            val strong = associatedMac(text).isNotEmpty() ||
+                found.any { keyOf(it.groupValues[1]) != "WPSPIN" }
+            if (!strong) {
+                if (found.isEmpty()) return LabelNote()
+                // Only "WPS PIN:" was found. When the text also has SSID / PASS / WPS lines, or the
+                // label appears more than once, it is a normal note that uses the WPS PIN alias, so
+                // the normal parser reads it (with all of its records).
+                if (found.size > 1 || noteKeyLine.containsMatchIn(text)) return LabelNote()
+            }
 
-            var mac = ""
+            val mac = macOf(text)
             var wps = ""
             var psk = ""
             var ssid = ""
 
-            // MAC ADD: first the MAC that follows "Associated with", then a MAC / BSSID label,
-            // then any MAC written with ':' or '-' separators somewhere in the text.
-            associated.find(text)?.let { mac = macText(it.groupValues[1]) }
-            if (mac.isEmpty()) macLabel.find(text)?.let { mac = macText(it.groupValues[1]) }
-            if (mac.isEmpty()) colonMac.find(text)?.let { mac = macText(it.groupValues[1]) }
-
             val lines = text.lines()
-            for ((index, rawLine) in lines.withIndex()) {
-                val line = rawLine.replace("\uFEFF", "")
+            for ((index, line) in lines.withIndex()) {
                 val marks = labelHere.findAll(line).toList()
                 for ((n, mark) in marks.withIndex()) {
                     val stop = if (n + 1 < marks.size) marks[n + 1].range.first else line.length
@@ -340,7 +467,8 @@ data class LabelNote(
                     }
                 }
             }
-            // A terminal often prints the PIN once more as "Trying PIN '20560584'...".
+            // A terminal often prints the PIN once more as "Trying PIN '20560584'...". It is used
+            // only when no "WPS PIN:" label gave a valid PIN.
             if (wps.isEmpty()) eightDigitPin.find(text)?.let { wps = it.groupValues[1] }
             return LabelNote(mac = mac, wpsPin = wps, psk = psk, ssid = ssid)
         }
@@ -373,7 +501,9 @@ object NoteParser {
      * A new record starts at a blank line, or when a key appears a second time.
      * If the text has no labels at all but contains MAC addresses, each MAC becomes a record.
      */
-    fun parse(text: String, source: String, timestamp: Long = System.currentTimeMillis()): List<WifiRecord> {
+    fun parse(input: String, source: String, timestamp: Long = System.currentTimeMillis()): List<WifiRecord> {
+        // No BOM, zero-width characters or non-breaking spaces get in the way of reading.
+        val text = Fields.cleanText(input)
         // Raw scan / router text with those four labels becomes one plain note (see LabelNote).
         val labels = LabelNote.extract(text)
         if (labels.isFound) return listOf(labels.toRecord(source, timestamp))
@@ -480,6 +610,10 @@ object NoteSync {
     private fun valueOrNotFound(value: String): String =
         if (value.isBlank()) LabelNote.NOT_FOUND else value
 
+    /** True when the notes contain at least one of the four label lines. */
+    fun hasLabelLines(notes: String): Boolean =
+        notes.lines().any { labelLine.matchEntire(it.trim()) != null }
+
     /** Returns the notes with the four label lines rewritten from the current field values. */
     fun apply(notes: String, ssid: String, pass: String, wps: String, mac: String): String {
         if (notes.isBlank()) return notes
@@ -566,7 +700,9 @@ data class WifiQr(
                     "H" -> hidden = value.equals("true", ignoreCase = true)
                 }
             }
-            if (ssid.isEmpty()) return null
+            // No name: not a Wi-Fi QR. T:nopass is an open network, so any P field is ignored.
+            if (ssid.isBlank()) return null
+            if (security.trim().equals("nopass", ignoreCase = true)) pass = ""
             return WifiQr(ssid, pass, security, hidden)
         }
 
@@ -688,8 +824,9 @@ object Csv {
             val row = rows[n]
             val ssid = col(row, "ssid").trim()
             val pass = col(row, "pass").trim()
-            val wps = Fields.normalizeWps(col(row, "wps"))
-            val mac = Fields.normalizeMac(col(row, "mac"))
+            // An invalid MAC or a PIN that is not exactly 8 digits becomes blank (never repaired).
+            val wps = Fields.parseWpsValue(col(row, "wps"))
+            val mac = Fields.parseMacValue(col(row, "mac"))
             if (ssid.isEmpty() && pass.isEmpty() && wps.isEmpty() && mac.isEmpty()) continue
             val source = col(row, "source").trim().ifEmpty { defaultSource }
             val ts = col(row, "timestamp").trim().toLongOrNull() ?: System.currentTimeMillis()
@@ -723,54 +860,104 @@ object VaultLogic {
      * A network name alone never makes a record a duplicate.
      */
     fun isDuplicate(old: WifiRecord, incoming: WifiRecord, fillMissingWps: Boolean): Boolean {
-        // The same picture read twice produces exactly the same four-line note: keep one record.
-        if (old.notes.isNotBlank() && old.notes.equals(incoming.notes, ignoreCase = true)) return true
-        // A MAC address is the hardware, so the same MAC is the same access point.
-        if (old.mac.isBlank() || incoming.mac.isBlank()) return false
-        if (!old.mac.equals(incoming.mac, ignoreCase = true)) return false
-        // Same MAC: two different PINs are two different findings, so they stay separate records.
-        if (old.wps.isNotBlank() && incoming.wps.isNotBlank()) return old.wps == incoming.wps
-        // Same MAC and no PIN on either side: the very same record saved twice.
-        if (old.wps.isBlank() && incoming.wps.isBlank()) return true
-        // Same MAC with a PIN on one side only: fill it in instead of saving a second record.
+        // 1. The same picture read twice produces exactly the same four-line note: keep one record.
+        //    Only four-line scan notes count: two different networks that both carry a note such as
+        //    "guest" must never be merged just because their free text is the same.
+        val oldNotes = old.notes.trim()
+        if (oldNotes.isNotEmpty() && oldNotes.equals(incoming.notes.trim(), ignoreCase = true) &&
+            NoteSync.hasLabelLines(oldNotes)
+        ) return true
+        // 2./3. The MAC is the only identity. Both sides are compared as 12 hex digits, whatever the
+        //    separator or letter case; a blank or invalid MAC is no MAC and never equals another.
+        val oldMac = Fields.normalizeMac(old.mac)
+        val newMac = Fields.normalizeMac(incoming.mac)
+        if (oldMac.isEmpty() || newMac.isEmpty()) return false
+        if (oldMac != newMac) return false
+        // 4. Same MAC, a PIN on both sides: the same PIN is a duplicate, two different PINs are two
+        //    different findings and stay separate records.
+        val oldPin = pinOf(old.wps)
+        val newPin = pinOf(incoming.wps)
+        if (oldPin.isNotEmpty() && newPin.isNotEmpty()) return oldPin == newPin
+        // 5. Same MAC and no PIN on either side: the very same record saved twice.
+        if (oldPin.isEmpty() && newPin.isEmpty()) return true
+        // 6. Same MAC with a PIN on one side only: fill it in instead of saving a second record.
         return fillMissingWps
     }
 
-    /** True when both records carry a network name and a password, and both are the same. */
-    fun sameNameAndPassword(a: WifiRecord, b: WifiRecord): Boolean {
-        if (a.ssid.isBlank() || b.ssid.isBlank()) return false
-        if (a.pass.isBlank() || b.pass.isBlank()) return false
-        return a.ssid.trim().equals(b.ssid.trim(), ignoreCase = true) && a.pass == b.pass
+    /**
+     * The WPS PIN as digits only. Blank, "Not found", "None" or any text that is not digits means
+     * there is no PIN (""). Spaces and dashes between digits are allowed ("1234-5678").
+     */
+    private fun pinOf(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        for (c in t) {
+            if (c !in '0'..'9' && c != ' ' && c != '-') return ""
+        }
+        return Fields.normalizeWps(t)
     }
 
-    /** How much information a record holds; the fuller record survives a merge. */
-    private fun information(record: WifiRecord): Int {
-        var score = 0
-        if (record.ssid.isNotBlank()) score++
-        if (record.pass.isNotBlank()) score++
-        if (record.wps.isNotBlank()) score++
-        if (record.mac.isNotBlank()) score++
-        if (record.notes.isNotBlank()) score++
-        return score
+    /** A value that really holds information: not blank and not the text "Not found". */
+    private fun real(value: String): Boolean =
+        value.isNotBlank() && !value.trim().equals(LabelNote.NOT_FOUND, ignoreCase = true)
+
+    /**
+     * True when both records carry a real network name and a real password, and both are the same.
+     * The name is compared trimmed and ignoring letter case; the password is compared exactly
+     * (case-sensitive, outer spaces trimmed). Blank or "Not found" never matches anything.
+     */
+    fun sameNameAndPassword(a: WifiRecord, b: WifiRecord): Boolean {
+        if (!real(a.ssid) || !real(b.ssid)) return false
+        if (!real(a.pass) || !real(b.pass)) return false
+        return a.ssid.trim().equals(b.ssid.trim(), ignoreCase = true) &&
+            a.pass.trim() == b.pass.trim()
     }
 
     /**
+     * How much real information a record holds (name, password, PIN, MAC). Notes are not counted,
+     * so a four-line note full of "Not found" never looks like more information.
+     */
+    private fun information(record: WifiRecord): Int {
+        var score = 0
+        if (real(record.ssid)) score++
+        if (real(record.pass)) score++
+        if (real(record.wps)) score++
+        if (real(record.mac)) score++
+        return score
+    }
+
+    /** Keeps the kept record's real value; only a blank (or "Not found") is filled from the other. */
+    private fun fill(kept: String, other: String): String = if (real(kept)) kept else other
+
+    /**
      * Merges two records of the same network: the fuller record is kept and the other one is gone.
-     * Blanks in the kept record are filled from the other one, so nothing that was found is lost.
+     * On a tie the older (already saved) record is kept. The kept record keeps the saved id.
+     * Blanks in the kept record are filled from the other one, so nothing that was found is lost,
+     * and a real value is never overwritten. The four-line notes are rewritten from the final
+     * field values, so they can never show a MAC or PIN that differs from the fields.
      */
     fun mergeKeepingMore(old: WifiRecord, incoming: WifiRecord): WifiRecord {
         val keepNew = information(incoming) > information(old)
         val base = if (keepNew) incoming.copy(id = old.id) else old
         val other = if (keepNew) old else incoming
+        val ssid = fill(base.ssid, other.ssid)
+        val pass = fill(base.pass, other.pass)
+        val wps = fill(base.wps, other.wps)
+        val mac = fill(base.mac, other.mac)
+        // Notes without the four label lines are left as they were (NoteSync changes nothing then).
+        val notes = NoteSync.apply(mergeNotes(base.notes, other.notes), ssid, pass, wps, mac)
         return base.copy(
-            ssid = pick(base.ssid, other.ssid),
-            pass = pick(base.pass, other.pass),
-            wps = pick(base.wps, other.wps),
-            mac = pick(base.mac, other.mac),
+            ssid = ssid,
+            pass = pass,
+            wps = wps,
+            mac = mac,
             source = appendSource(old.source, incoming.source),
             timestamp = maxOf(old.timestamp, incoming.timestamp),
-            notes = if (base.notes.isNotBlank()) base.notes else other.notes,
-            favorite = old.favorite || incoming.favorite
+            notes = notes,
+            favorite = old.favorite || incoming.favorite,
+            // A record that has no picture takes the other one's, so the source is never lost.
+            imageUri = fill(base.imageUri, other.imageUri),
+            imageName = fill(base.imageName, other.imageName)
         )
     }
 
@@ -797,9 +984,6 @@ object VaultLogic {
         return removed
     }
 
-    private fun pick(newValue: String, oldValue: String): String =
-        if (newValue.isNotBlank()) newValue else oldValue
-
     fun appendSource(old: String, new: String): String {
         val parts = old.split(",").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
         for (p in new.split(",").map { it.trim() }) {
@@ -814,17 +998,45 @@ object VaultLogic {
         return old + "\n" + new
     }
 
-    /** Keeps all old values, fills or overwrites only with non-blank new values. */
-    fun merge(old: WifiRecord, incoming: WifiRecord): WifiRecord = old.copy(
-        ssid = pick(incoming.ssid, old.ssid),
-        pass = pick(incoming.pass, old.pass),
-        wps = pick(incoming.wps, old.wps),
-        mac = pick(incoming.mac, old.mac),
-        source = appendSource(old.source, incoming.source),
-        timestamp = maxOf(old.timestamp, incoming.timestamp),
-        notes = mergeNotes(old.notes, incoming.notes),
-        favorite = old.favorite || incoming.favorite
-    )
+    /**
+     * Merges a duplicate into the saved record. The saved record is kept (and keeps its id); only
+     * its blanks are filled from the incoming one, and a saved value is never overwritten, not even
+     * by a different one. The WPS PIN is filled when the saved record has none. The four-line notes
+     * are rebuilt once from the final fields, so two blocks with different values never appear.
+     */
+    fun merge(old: WifiRecord, incoming: WifiRecord): WifiRecord {
+        val ssid = fill(old.ssid, incoming.ssid)
+        val pass = fill(old.pass, incoming.pass)
+        val mac = if (Fields.normalizeMac(old.mac).isNotEmpty()) {
+            old.mac
+        } else {
+            Fields.normalizeMac(incoming.mac).ifEmpty { old.mac }
+        }
+        val wps = if (pinOf(old.wps).isNotEmpty()) {
+            old.wps
+        } else {
+            pinOf(incoming.wps).ifEmpty { old.wps }
+        }
+        // The notes show the MAC and PIN in the same clean form as the note format.
+        val macShown = Fields.normalizeMac(mac).ifEmpty { mac }
+        val wpsShown = pinOf(wps).ifEmpty { wps }
+        // Free-text notes are appended only when the new text is not already inside; notes without
+        // the four label lines are left exactly as typed (NoteSync changes nothing then).
+        val notes = NoteSync.apply(mergeNotes(old.notes, incoming.notes), ssid, pass, wpsShown, macShown)
+        return old.copy(
+            ssid = ssid,
+            pass = pass,
+            wps = wps,
+            mac = mac,
+            source = appendSource(old.source, incoming.source),
+            timestamp = maxOf(old.timestamp, incoming.timestamp),
+            notes = notes,
+            favorite = old.favorite || incoming.favorite,
+            // The saved picture is kept; a record without one takes the new record's picture.
+            imageUri = fill(old.imageUri, incoming.imageUri),
+            imageName = fill(old.imageName, incoming.imageName)
+        )
+    }
 
     /** Returns true when an old record was updated, false when a new record was added. */
     fun addOrMerge(
@@ -871,4 +1083,189 @@ object VaultLogic {
         }
         return ImportResult(added, updated, incoming.size)
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Saved Wi-Fi order: A-Z or Time                                      */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The one rule for the order of the Saved Wi-Fi list. It only decides the order shown: it never
+ * changes a record and returns a new list.
+ *
+ * A-Z compares the network name (SSID) trimmed and in lower case (never the phone language):
+ *  - names that start with a digit or a symbol (emoji included) come first, in plain character
+ *    order ("5G-Home" before "_guest");
+ *  - names that start with a letter (any script) come after them, in plain character order, so
+ *    "allah" and "Allah" sort together;
+ *  - records with an empty or blank name always go LAST, also in Z-A;
+ *  - the same name (ignoring case): newest first, then by id, so rows never jump around.
+ * Time compares the timestamp, newest first; equal timestamps: name A-Z, then id.
+ * [reversed] turns the order around: Z-A, or oldest first.
+ */
+object SavedSort {
+    const val AZ = "az"
+    const val TIME = "time"
+
+    /** Any missing or unknown saved value means Time (newest first). */
+    fun normalize(value: String?): String = if (value == AZ) AZ else TIME
+
+    private fun nameKey(r: WifiRecord): String = r.ssid.trim().lowercase()
+
+    /** 0 = starts with a digit or a symbol, 1 = starts with a letter. [key] is not empty. */
+    private fun group(key: String): Int = if (Character.isLetter(key.codePointAt(0))) 1 else 0
+
+    private fun compareKeys(a: String, b: String): Int {
+        val ga = group(a)
+        val gb = group(b)
+        return if (ga != gb) ga.compareTo(gb) else a.compareTo(b)
+    }
+
+    /** Blank names last. [descending] reverses only the names that exist. */
+    private fun byName(descending: Boolean) = Comparator<WifiRecord> { x, y ->
+        val a = nameKey(x)
+        val b = nameKey(y)
+        when {
+            a.isEmpty() && b.isEmpty() -> 0
+            a.isEmpty() -> 1
+            b.isEmpty() -> -1
+            descending -> compareKeys(b, a)
+            else -> compareKeys(a, b)
+        }
+    }
+
+    private val newestFirst = Comparator<WifiRecord> { x, y -> y.timestamp.compareTo(x.timestamp) }
+    private val oldestFirst = Comparator<WifiRecord> { x, y -> x.timestamp.compareTo(y.timestamp) }
+    private val byId = Comparator<WifiRecord> { x, y -> x.id.compareTo(y.id) }
+
+    fun comparator(mode: String?, reversed: Boolean = false): Comparator<WifiRecord> =
+        if (normalize(mode) == AZ) {
+            byName(reversed).then(newestFirst).then(byId)
+        } else {
+            (if (reversed) oldestFirst else newestFirst).then(byName(false)).then(byId)
+        }
+
+    /** A new, sorted list. The list that was passed in and its records are not changed. */
+    fun sort(records: List<WifiRecord>, mode: String?, reversed: Boolean = false): List<WifiRecord> =
+        records.sortedWith(comparator(mode, reversed))
+}
+
+/* ------------------------------------------------------------------ */
+/* Saved Wi-Fi list: where to scroll when coming back from a record    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The list index to scroll to when the user comes back to the Saved Wi-Fi list.
+ * [ids] are the record ids of the list as it is shown now (ids are unique), [anchorId] is the id of
+ * the first visible record when the user left, and [fallbackIndex] is the index it had then.
+ * The record is looked up by id, so the place stays right when the list changed meanwhile (a record
+ * was edited and moved, added, deleted or merged). If it is gone, the old index is used, kept
+ * inside the list. An empty list gives 0. Never negative, never beyond the last item.
+ */
+fun resolveRestoreIndex(ids: List<String>, anchorId: String?, fallbackIndex: Int): Int {
+    if (ids.isEmpty()) return 0
+    if (anchorId != null) {
+        val found = ids.indexOf(anchorId)
+        if (found >= 0) return found
+    }
+    return fallbackIndex.coerceIn(0, ids.size - 1)
+}
+
+/* ------------------------------------------------------------------ */
+/* Manual entry: the checks behind the Detail screen's Save button     */
+/* ------------------------------------------------------------------ */
+
+/** What happened when the Detail screen saved a record. */
+enum class SaveResult {
+    /** An existing record was edited in place. */
+    EDITED,
+
+    /** A new record was added. */
+    NEW,
+
+    /** A new record matched a saved one (duplicate rule), so its details went into that record. */
+    MERGED
+}
+
+object ManualEntry {
+    const val MSG_EMPTY = "Enter at least one field first."
+    const val MSG_WPS = "WPS PIN must be exactly 8 digits."
+    const val MSG_MAC = "The MAC must look like AA:BB:CC:DD:EE:FF."
+
+    /** The cleaned values to save, or [error] with the message to show (and nothing is saved). */
+    data class Checked(
+        val ssid: String = "",
+        val pass: String = "",
+        val wps: String = "",
+        val mac: String = "",
+        val error: String? = null
+    )
+
+    /**
+     * Checks what the user typed. Name and password are kept as typed (only the outer spaces go,
+     * and a value of spaces only is blank). The MAC may use any separator and is stored as
+     * AA:BB:CC:DD:EE:FF; the PIN may contain spaces or dashes and must then be exactly 8 digits.
+     * [savedWps] is the PIN already stored on the record being edited: if the user did not change
+     * it, it is kept even when it is an old value that would not pass today's rule.
+     */
+    fun check(
+        ssid: String,
+        pass: String,
+        wps: String,
+        mac: String,
+        savedWps: String? = null
+    ): Checked {
+        val macOut = if (mac.isBlank()) {
+            ""
+        } else {
+            val normalized = Fields.normalizeMac(mac)
+            if (normalized.isEmpty() || !Fields.isRealMac(normalized)) return Checked(error = MSG_MAC)
+            normalized
+        }
+
+        val wpsDigits = wps.filter { !it.isWhitespace() && it != '-' }
+        val wpsOut = when {
+            wpsDigits.isEmpty() -> ""
+            savedWps != null && wps.trim() == savedWps.trim() -> savedWps.trim()
+            wpsDigits.length == 8 && wpsDigits.all { it in '0'..'9' } -> wpsDigits
+            else -> return Checked(error = MSG_WPS)
+        }
+
+        val name = ssid.trim()
+        val password = pass.trim()
+        if (name.isEmpty() && password.isEmpty() && wpsOut.isEmpty() && macOut.isEmpty()) {
+            return Checked(error = MSG_EMPTY)
+        }
+        return Checked(name, password, wpsOut, macOut)
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Messages shown after saving, so every input says the same, true thing */
+/* ------------------------------------------------------------------ */
+
+object Feedback {
+    const val NO_INFO_IN_TEXT = "No Wi-Fi information found in this text."
+    const val ALREADY_SAVED = "Already saved. Your details were added to the existing record."
+    const val NOTHING_SAVED = "Nothing was saved: no valid Wi-Fi information."
+
+    /** One record was saved: new, or it matched a saved one. */
+    fun single(added: Int, updated: Int): String = when {
+        added > 0 -> "Saved."
+        updated > 0 -> ALREADY_SAVED
+        else -> NOTHING_SAVED
+    }
+
+    /** Several records were saved (batch QR). */
+    fun counts(added: Int, updated: Int): String =
+        if (added + updated == 0) NOTHING_SAVED else "$added new, $updated updated"
+
+    /** Pasted text or a file was imported. */
+    fun importMessage(result: ImportResult): String =
+        if (result.found == 0) NO_INFO_IN_TEXT
+        else "Found ${result.found}: ${result.added} new, ${result.updated} updated."
+
+    /** The Detail screen's Save button. */
+    fun manual(result: SaveResult): String =
+        if (result == SaveResult.MERGED) ALREADY_SAVED else "Saved."
 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
+import com.wifivault.app.core.Feedback
 import com.wifivault.app.core.Sources
 import com.wifivault.app.data.BackupEntry
 import com.wifivault.app.data.BackupManager
@@ -171,10 +172,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Wi-Fi + Password Merge", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "When two saved notes have the same network name AND the same password, they are " +
-                            "merged into one record. The record with more information is kept, the one with " +
-                            "less is removed. If only the name or only the password is the same, nothing " +
-                            "is merged.",
+                        "Same network name AND same password = one record. The fuller one is kept.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -255,7 +253,7 @@ fun SettingsScreen(vm: MainViewModel) {
             ) { Text("Delete all (${records.size})") }
 
             Text(
-                "Wi-Fi Vault 1.7 · no internet permission · no ads · no tracking",
+                "Wi-Fi Vault 1.8 · no internet permission · no ads · no tracking",
                 style = MaterialTheme.typography.bodySmall
             )
         }
@@ -329,7 +327,7 @@ private fun BackupRow(vm: MainViewModel, entry: BackupEntry) {
                             showToast(context, "Could not read this backup file.")
                         } else {
                             val result = vm.importText(text, Sources.NOTE)
-                            showToast(context, "${result.added} new, ${result.updated} updated")
+                            showToast(context, Feedback.importMessage(result))
                         }
                     }
                 }

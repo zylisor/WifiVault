@@ -49,6 +49,7 @@ import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.wifivault.app.MainViewModel
+import com.wifivault.app.core.Feedback
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiQr
 import com.wifivault.app.scan.ImageReader
@@ -106,11 +107,15 @@ fun QrScreen(vm: MainViewModel) {
             scope.launch {
                 val reader = ImageReader(context)
                 try {
-                    val values = reader.readQrValues(uri)
+                    val values = reader.readQrValues(uri).distinct()
                     if (values.isEmpty()) {
                         status = "No QR code was found in that picture."
                     } else {
                         status = ""
+                        // Several codes in one picture are listed like Batch mode (and can be saved
+                        // together). A picture chosen on purpose replaces a result already showing.
+                        if (values.size > 1) batch = true
+                        single = null
                         for (v in values) currentHandler(v, true)
                     }
                 } catch (e: Exception) {
@@ -219,6 +224,10 @@ fun QrScreen(vm: MainViewModel) {
 private fun ResultCard(vm: MainViewModel, found: Found, onDone: () -> Unit) {
     val context = LocalContext.current
     val wifi = WifiQr.parse(found.raw)
+    // Set the moment Save is pressed, so a second tap can never add the record again. The card
+    // stays on screen with the real result, so the camera cannot re-open it for the same code.
+    val pressed = remember(found) { BooleanArray(1) }
+    var savedMessage by remember(found) { mutableStateOf<String?>(null) }
     Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -230,14 +239,22 @@ private fun ResultCard(vm: MainViewModel, found: Found, onDone: () -> Unit) {
                 Text(if (wifi.pass.isBlank()) "Open network (no password)" else "PASS: ${wifi.pass}")
                 if (wifi.hidden) Text("Hidden network")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        val source = if (found.fromImage) Sources.IMAGE_QR else Sources.QR
-                        val counts = vm.addIncoming(listOf(wifi.toRecord(source)))
-                        showToast(context, "${counts.first} new, ${counts.second} updated")
-                        onDone()
-                    }) { Text("Save") }
+                    Button(
+                        enabled = savedMessage == null,
+                        onClick = {
+                            if (!pressed[0]) {
+                                pressed[0] = true
+                                val source = if (found.fromImage) Sources.IMAGE_QR else Sources.QR
+                                val counts = vm.addIncoming(listOf(wifi.toRecord(source)))
+                                val message = Feedback.single(counts.first, counts.second)
+                                savedMessage = message
+                                showToast(context, message)
+                            }
+                        }
+                    ) { Text(if (savedMessage == null) "Save" else "Saved") }
                     TextButton(onClick = onDone) { Text("Scan again") }
                 }
+                savedMessage?.let { Text(it) }
             } else {
                 Text("This is not a Wi-Fi QR code", style = MaterialTheme.typography.titleMedium)
                 Text(found.raw)
@@ -277,7 +294,14 @@ private fun BatchPanel(vm: MainViewModel, list: MutableList<Found>) {
                 if (w != null) {
                     Text("Wi-Fi: ${w.ssid}" + if (w.pass.isBlank()) " (open)" else " / ${w.pass}")
                 } else {
-                    Text("Other: ${f.raw.take(60)}")
+                    // A code that is not a Wi-Fi QR is never saved, but its text can be copied.
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Other: ${f.raw.take(60)}", modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            copyText(context, f.raw)
+                            showToast(context, "Copied.")
+                        }) { Text("Copy") }
+                    }
                 }
             }
         }
@@ -290,9 +314,11 @@ private fun BatchPanel(vm: MainViewModel, list: MutableList<Found>) {
                         val w = WifiQr.parse(f.raw) ?: continue
                         records.add(w.toRecord(if (f.fromImage) Sources.IMAGE_QR else Sources.QR))
                     }
-                    val counts = vm.addIncoming(records)
-                    showToast(context, "${counts.first} new, ${counts.second} updated")
-                    list.clear()
+                    if (records.isNotEmpty()) {
+                        val counts = vm.addIncoming(records)
+                        showToast(context, Feedback.counts(counts.first, counts.second))
+                        list.clear()
+                    }
                 }
             ) { Text("Save All") }
             OutlinedButton(
