@@ -97,7 +97,7 @@ fun SavedScreen(vm: MainViewModel) {
             OutlinedTextField(
                 value = query,
                 onValueChange = {
-                    vm.setSavedQuery(it)
+                    vm.updateSavedQuery(it)
                     // A different search is a different list: start at the top.
                     scope.launch { vm.savedListState.scrollToItem(0) }
                 },
@@ -109,7 +109,7 @@ fun SavedScreen(vm: MainViewModel) {
                 FilterChip(
                     selected = onlyFavorites,
                     onClick = {
-                        vm.setSavedOnlyFavorites(!onlyFavorites)
+                        vm.updateSavedOnlyFavorites(!onlyFavorites)
                         scope.launch { vm.savedListState.scrollToItem(0) }
                     },
                     label = { Text("★ Favorites only") }
