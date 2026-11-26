@@ -2447,4 +2447,30 @@ class CoreTest {
         ).joinToString("\n")
         assertTrue(NoteParser.parse(text, Sources.OCR).isEmpty())
     }
+
+    @Test
+    fun aLabelledMacWithASpaceAfterEachColonIsStillRead() {
+        // OCR often keeps a space after every colon of a terminal line.
+        val spaced = NoteParser.parse(
+            "[+] Associated with 50: D4: F7: AC: B9: EC (ESSID: Kamal (Nedasa))",
+            Sources.OCR
+        )
+        assertEquals(1, spaced.size)
+        assertEquals("50:D4:F7:AC:B9:EC", spaced[0].mac)
+
+        val labelled = NoteParser.parse("MAC ADD: F0: A7: 31: 1C: B2: 46", Sources.NOTE)
+        assertEquals(1, labelled.size)
+        assertEquals("F0:A7:31:1C:B2:46", labelled[0].mac)
+    }
+
+    @Test
+    fun theSpaceToleranceStillRefusesDatesAAndASeventhGroup() {
+        // A date, a time and a MAC label followed by a seventh group stay Not found.
+        assertEquals("", Fields.parseMacValue("2025-11-26 10:00"))
+        assertEquals("", Fields.parseMacValue("10:30:45 2025-11-26"))
+        assertEquals("", Fields.parseMacValue("AA BB CC DD EE FF 00"))
+        assertEquals("", Fields.parseMacValue("AA:BB:CC:DD:EE:FF:00"))
+        // A MAC whose grouping is broken by a missing separator is still never repaired.
+        assertEquals("", Fields.parseMacValue("50:D4:F7AC:B9:EC"))
+    }
 }

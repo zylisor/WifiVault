@@ -79,7 +79,9 @@ object Fields {
      * MACs written right after a label such as "MAC:", "BSSID:" or "Associated with". They must start
      * at the beginning of the value. Here spaces and no separator at all are allowed as well.
      */
-    private val valueGrouped = Regex("^[0-9A-Za-z|]{2}(?:[:;.\\- ][0-9A-Za-z|]{2}){5}")
+    // One or two separator characters between the pairs, so an OCR read of "50: D4: F7: ..."
+    // (a space after each colon) is still the same twelve hex digits.
+    private val valueGrouped = Regex("^[0-9A-Za-z|]{2}(?:[ :;.\\-]{1,2}[0-9A-Za-z|]{2}){5}")
     private val valueCisco = Regex("^[0-9A-Za-z|]{4}\\.[0-9A-Za-z|]{4}\\.[0-9A-Za-z|]{4}")
     private val valuePlain = Regex("^[0-9A-Za-z|]{12}")
 
