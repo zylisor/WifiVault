@@ -2478,7 +2478,7 @@ class CoreTest {
     fun aShortenedFourLineBlockKeepsItsMac() {
         // Pasting only the MAC and PIN lines of the four-line note used to drop the MAC, because the
         // note parser knew "MAC:" and "MAC ADDRESS:" but not the app's own "MAC ADD:".
-        val text = listOf("MAC ADD: F0:A7:31:1C:B2:46", "WPS PIN: 12345678").joinToString(""\n")
+        val text = listOf("MAC ADD: F0:A7:31:1C:B2:46", "WPS PIN: 12345678").joinToString("\n")
         val records = NoteParser.parse(text, Sources.NOTE)
         assertEquals(1, records.size)
         assertEquals("F0:A7:31:1C:B2:46", records[0].mac)
