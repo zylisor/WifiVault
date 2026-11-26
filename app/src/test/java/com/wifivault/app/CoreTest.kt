@@ -1615,6 +1615,607 @@ class CoreTest {
         assertEquals(0, resolveRestoreIndex(ids, "id0", 250))
     }
 
+    // ---------- Step 7: Notes stay in sync with the main fields ----------
+
+    private val s7Mac = "AA:BB:CC:DD:EE:FF"
+    private val s7Other = "11:22:33:44:55:66"
+
+    private fun sync(notes: String, ssid: String, pass: String, wps: String, mac: String) =
+        NoteSync.apply(notes, ssid, pass, wps, mac)
+
+    @Test
+    fun step7_passwordChangedOnlyTheWpaPskLineChanges() {
+        val notes = fourLine(s7Mac, "12345670", "oldpass1", "Home")
+        val out = sync(notes, "Home", "newpass2", "12345670", s7Mac)
+        assertEquals(fourLine(s7Mac, "12345670", "newpass2", "Home"), out)
+        val before = notes.lines()
+        val after = out.lines()
+        assertEquals(before[0], after[0])
+        assertEquals(before[1], after[1])
+        assertEquals(before[3], after[3])
+    }
+
+    @Test
+    fun step7_eachOtherFieldChangesOnlyItsOwnLine() {
+        val notes = fourLine(s7Mac, "12345670", "oldpass1", "Home")
+        assertEquals(fourLine(s7Mac, "12345670", "oldpass1", "Home2"), sync(notes, "Home2", "oldpass1", "12345670", s7Mac))
+        assertEquals(fourLine(s7Mac, "87654321", "oldpass1", "Home"), sync(notes, "Home", "oldpass1", "87654321", s7Mac))
+        assertEquals(fourLine(s7Other, "12345670", "oldpass1", "Home"), sync(notes, "Home", "oldpass1", "12345670", s7Other))
+    }
+
+    @Test
+    fun step7_clearedFieldsReadNotFound() {
+        val notes = fourLine(s7Mac, "12345670", "oldpass1", "Home")
+        val out = sync(notes, "Home", "", "12345670", "")
+        assertTrue(out.contains("WPA PSK: Not found"))
+        assertTrue(out.contains("MAC ADD: Not found"))
+        assertTrue(out.contains("WPS PIN: 12345670"))
+        assertTrue(out.contains("AP SSID: Home"))
+    }
+
+    @Test
+    fun step7_missingLabelLineIsAddedInTheStandardOrder() {
+        val out = sync("MAC ADD: $s7Mac\nAP SSID: Home", "Home", "pw", "12345670", s7Mac)
+        assertEquals(fourLine(s7Mac, "12345670", "pw", "Home"), out)
+        assertEquals(4, out.lines().size)
+        // lines in another order are put in the standard order
+        val shuffled = sync("AP SSID: Home\nWPA PSK: pw\nWPS PIN: 1\nMAC ADD: x", "Home", "pw", "12345670", s7Mac)
+        assertEquals(fourLine(s7Mac, "12345670", "pw", "Home"), shuffled)
+    }
+
+    @Test
+    fun step7_duplicateLabelLinesBecomeOne() {
+        val notes = "WPA PSK: a\nWPA PSK: b\nAP SSID: x\nAP SSID: y\nMAC ADD: m\nMAC ADD: n"
+        val out = sync(notes, "Home", "pw", "", s7Mac)
+        assertEquals(fourLine(s7Mac, "", "pw", "Home"), out)
+    }
+
+    @Test
+    fun step7_freeTextAroundTheFourLinesIsKeptInPlace() {
+        val before = "From screenshot: a.png\n" + fourLine(s7Mac, "", "old", "Home")
+        assertEquals(
+            "From screenshot: a.png\n" + fourLine(s7Mac, "", "new", "Home"),
+            sync(before, "Home", "new", "", s7Mac)
+        )
+        val after = fourLine(s7Mac, "", "old", "Home") + "\nMy own sentence."
+        assertEquals(
+            fourLine(s7Mac, "", "new", "Home") + "\nMy own sentence.",
+            sync(after, "Home", "new", "", s7Mac)
+        )
+    }
+
+    @Test
+    fun step7_notesWithoutLabelLinesAreReturnedExactlyUnchanged() {
+        for (n in listOf("", "   ", "hello", "From screenshot: a.png", "line one\nline two  ")) {
+            assertEquals(n, sync(n, "Home", "pw", "12345670", s7Mac))
+        }
+    }
+
+    @Test
+    fun step7_syncingTwiceGivesTheSameTextAndNeverGrows() {
+        val notes = "From screenshot: a.png\n" + fourLine(s7Mac, "", "old", "Home")
+        val once = sync(notes, "Home", "new", "", s7Mac)
+        var again = once
+        repeat(5) { again = sync(again, "Home", "new", "", s7Mac) }
+        assertEquals(once, again)
+        val windows = "MAC ADD: a\r\nWPS PIN: b\r\nWPA PSK: c\r\nAP SSID: d\r\n\r\n"
+        val out = sync(windows, "Home", "pw", "12345670", s7Mac)
+        assertFalse(out.contains("\r"))
+        assertFalse(out.endsWith("\n"))
+        assertEquals(fourLine(s7Mac, "12345670", "pw", "Home"), out)
+        assertEquals(out, sync(out, "Home", "pw", "12345670", s7Mac))
+    }
+
+    @Test
+    fun step7_lowerCaseEqualsSignAndExtraSpacesAreRecognised() {
+        val notes = "wpa psk = old\nap ssid=Home\nMAC ADD :x\n  wps   pin  :   1  "
+        assertEquals(fourLine(s7Mac, "12345670", "new", "Home"), sync(notes, "Home", "new", "12345670", s7Mac))
+    }
+
+    @Test
+    fun step7_specialCharactersAreWrittenUnchangedAndLineBreaksBecomeOneLine() {
+        val weird = "a:b;c\"d' e"
+        val out = sync(fourLine("", "", "x", "Home"), "Home", weird, "", "")
+        assertTrue(out.contains("WPA PSK: $weird"))
+        assertEquals(4, out.lines().size)
+        val broken = sync(fourLine("", "", "x", "Home"), "Home\r\nNet", "p\nq", "", "")
+        assertEquals(4, broken.lines().size)
+        assertTrue(broken.contains("AP SSID: Home Net"))
+        assertTrue(broken.contains("WPA PSK: p q"))
+        // letter case and inner spaces are kept
+        assertTrue(sync(fourLine("", "", "x", "h"), "My  WiFi", "PaSs  W0rd", "", "").contains("AP SSID: My  WiFi"))
+    }
+
+    private fun reconcileWith(
+        openNotes: String, notes: String,
+        saved: Array<String> = arrayOf("Home", "old", "12345670", s7Mac),
+        now: Array<String> = saved
+    ) = NoteSync.reconcile(
+        saved[0], saved[1], saved[2], saved[3], openNotes,
+        now[0], now[1], now[2], now[3], notes
+    )
+
+    @Test
+    fun step7_caseB_validPskTypedInNotesIsReadBackIntoTheField() {
+        val open = fourLine(s7Mac, "12345670", "old", "Home")
+        val typed = fourLine(s7Mac, "12345670", "newpw", "Home")
+        val r = reconcileWith(open, typed)
+        assertEquals("newpw", r.pass)
+        assertEquals(typed, r.notes)
+        assertTrue(r.rejected.isEmpty())
+        // a valid PIN with a space, and a valid MAC with dashes, typed in the notes
+        val r2 = reconcileWith(open, fourLine("aa-bb-cc-dd-ee-01", "1234 5678", "old", "Home"))
+        assertEquals("12345678", r2.wps)
+        assertEquals("AA:BB:CC:DD:EE:01", r2.mac)
+        assertEquals(fourLine("AA:BB:CC:DD:EE:01", "12345678", "old", "Home"), r2.notes)
+    }
+
+    @Test
+    fun step7_caseB_invalidPinOrMacTypedInNotesKeepsTheOldValueAndIsReported() {
+        val open = fourLine(s7Mac, "12345670", "old", "Home")
+        val badPin = reconcileWith(open, fourLine(s7Mac, "1234567", "old", "Home"))
+        assertEquals("12345670", badPin.wps)
+        assertEquals(open, badPin.notes)
+        assertEquals(listOf("WPS PIN"), badPin.rejected)
+        assertEquals("Notes line for WPS PIN was not valid, kept the old value.", NoteSync.rejectedMessage(badPin.rejected))
+        val badMac = reconcileWith(open, fourLine("AA:BB:CC", "12345670", "old", "Home"))
+        assertEquals(s7Mac, badMac.mac)
+        assertEquals(open, badMac.notes)
+        assertEquals(listOf("MAC ADD"), badMac.rejected)
+        val zero = reconcileWith(open, fourLine("00:00:00:00:00:00", "12345670", "old", "Home"))
+        assertEquals(s7Mac, zero.mac)
+        assertEquals("", NoteSync.rejectedMessage(emptyList()))
+    }
+
+    @Test
+    fun step7_caseC_fieldAndNoteLineBothChangedTheFieldWins() {
+        val open = fourLine(s7Mac, "12345670", "old", "Home")
+        val typed = fourLine(s7Mac, "12345670", "typedpw", "Home")
+        val r = reconcileWith(open, typed, now = arrayOf("Home", "fieldpw", "12345670", s7Mac))
+        assertEquals("fieldpw", r.pass)
+        assertEquals(fourLine(s7Mac, "12345670", "fieldpw", "Home"), r.notes)
+        assertTrue(r.rejected.isEmpty())
+    }
+
+    @Test
+    fun step7_caseA_changedFieldWinsAndAnOldStaleNoteIsNeverReadBack() {
+        // the saved notes were already out of date when the page opened: the field is the truth
+        val stale = fourLine(s7Mac, "12345670", "stalepw", "Home")
+        val r = reconcileWith(stale, stale)
+        assertEquals("old", r.pass)
+        assertEquals(fourLine(s7Mac, "12345670", "old", "Home"), r.notes)
+        assertTrue(r.rejected.isEmpty())
+    }
+
+    @Test
+    fun step7_clearingALineInTheNotesClearsTheFieldButANewNotFoundLineDoesNot() {
+        val open = fourLine(s7Mac, "12345670", "old", "Home")
+        val cleared = reconcileWith(open, fourLine(s7Mac, "12345670", "Not found", "Home"))
+        assertEquals("", cleared.pass)
+        // a note that had no label lines, where the user typed "WPA PSK: Not found": nothing is cleared
+        val added = reconcileWith("From screenshot: a.png", "From screenshot: a.png\nWPA PSK: Not found")
+        assertEquals("old", added.pass)
+    }
+
+    @Test
+    fun step7_fieldsTypedWithSpacesOrDashesAreWrittenCleanInTheNotes() {
+        val c = ManualEntry.check("Home", "pw", "1234 5678", "aa-bb-cc-dd-ee-ff", savedWps = null)
+        assertEquals(null, c.error)
+        val open = fourLine("", "", "pw", "Home")
+        val r = NoteSync.reconcile("Home", "pw", "", "", open, c.ssid, c.pass, c.wps, c.mac, open)
+        assertEquals(fourLine("AA:BB:CC:DD:EE:FF", "12345678", "pw", "Home"), r.notes)
+        assertEquals("12345678", r.wps)
+        assertEquals("AA:BB:CC:DD:EE:FF", r.mac)
+    }
+
+    @Test
+    fun step7_afterAMergeOrADuplicateFillInThereIsOneBlockEqualToTheFields() {
+        // Step 1: same name and password
+        val a = WifiRecord(ssid = "Home", pass = "pw12345678", notes = fourLine("", "", "pw12345678", "Home"))
+        val b = WifiRecord(ssid = "Home", pass = "pw12345678", mac = s7Mac, wps = "12345670",
+            notes = fourLine(s7Mac, "12345670", "pw12345678", "Home"))
+        val list = arrayListOf(a)
+        VaultLogic.importInto(list, listOf(b), true, true)
+        assertEquals(1, list.size)
+        assertEquals(fourLine(list[0].mac, list[0].wps, list[0].pass, list[0].ssid), list[0].notes)
+        assertEquals(1, list[0].notes.lines().count { it.startsWith("MAC ADD") })
+        // Step 2: same MAC, the PIN is filled in
+        val x = WifiRecord(ssid = "Home", mac = s7Mac, notes = fourLine(s7Mac, "", "", "Home"))
+        val y = WifiRecord(mac = s7Mac, wps = "87654321", notes = fourLine(s7Mac, "87654321", "", ""))
+        val second = arrayListOf(x)
+        VaultLogic.importInto(second, listOf(y), true, false)
+        assertEquals(1, second.size)
+        assertEquals(fourLine(s7Mac, "87654321", "", "Home"), second[0].notes)
+        assertEquals(1, second[0].notes.lines().count { it.startsWith("WPS PIN") })
+    }
+
+    @Test
+    fun step7_csvRowNotesAreBroughtInLineWithTheCleanedFields() {
+        val csv = "ssid,pass,wps,mac,source,timestamp,notes,favorite\n" +
+            "Home,pw,1234567,aa-bb-cc-dd-ee-ff,Note,5,\"MAC ADD: x\nWPS PIN: 1234567\nWPA PSK: stale\nAP SSID: Home\",false"
+        val r = VaultLogic.parseAny(csv, "Note")
+        assertEquals(1, r.size)
+        assertEquals("", r[0].wps)
+        assertEquals(fourLine("AA:BB:CC:DD:EE:FF", "", "pw", "Home"), r[0].notes)
+        // plain notes in a CSV row stay exactly as they are
+        val plain = "ssid,pass,wps,mac,source,timestamp,notes,favorite\nHome,pw,,,Note,5,Bought in 2024,false"
+        assertEquals("Bought in 2024", VaultLogic.parseAny(plain, "Note")[0].notes)
+    }
+
+    @Test
+    fun step7_roundTripChangePasswordThenCopyAllAndPasteBack() {
+        val record = WifiRecord(
+            ssid = "Home", pass = "oldpass1", wps = "12345670", mac = s7Mac,
+            notes = fourLine(s7Mac, "12345670", "oldpass1", "Home")
+        )
+        val r = NoteSync.reconcile(
+            "Home", "oldpass1", "12345670", s7Mac, record.notes,
+            "Home", "brandnew9", "12345670", s7Mac, record.notes
+        )
+        val updated = record.copy(ssid = r.ssid, pass = r.pass, wps = r.wps, mac = r.mac, notes = r.notes)
+        assertEquals(fourLine(s7Mac, "12345670", "brandnew9", "Home"), updated.notes)
+        val text = NoteParser.formatAll(listOf(updated))
+        assertFalse(text.contains("oldpass1"))
+        val back = NoteParser.parse(text, "Note")
+        assertEquals(1, back.size)
+        assertEquals("Home", back[0].ssid)
+        assertEquals("brandnew9", back[0].pass)
+        assertEquals("12345670", back[0].wps)
+        assertEquals(s7Mac, back[0].mac)
+    }
+
+    // ---------- Step 8: end-to-end flows (raw input -> parse -> importInto -> final list) ----------
+
+    private val e2eMac = "D8:DA:C4:CF:57:22"
+    private val e2eScan =
+        "Associated with D8:DA:C4:CF:57:22\nWPS PIN: '09236837'\nWPA PSK: 'abc12345'\nAP SSID: 'TP-Link_5722'"
+
+    /** The whole flow for one raw text: parse, then the same importInto every screen uses. */
+    private fun flow(
+        list: MutableList<WifiRecord>, text: String, source: String = Sources.OCR,
+        merge: Boolean = true, fill: Boolean = true
+    ) = VaultLogic.importInto(list, VaultLogic.parseAny(text, source), fill, merge)
+
+    private fun fieldsOf(r: WifiRecord) = listOf(r.ssid, r.pass, r.wps, r.mac)
+
+    @Test
+    fun e2e_01_scanTextAllFieldsFilled() {
+        val list = ArrayList<WifiRecord>()
+        val result = flow(list, e2eScan)
+        assertEquals(1, list.size)
+        assertEquals(1, result.added)
+        assertEquals(listOf("TP-Link_5722", "abc12345", "09236837", e2eMac), fieldsOf(list[0]))
+        assertEquals(fourLine(e2eMac, "09236837", "abc12345", "TP-Link_5722"), list[0].notes)
+    }
+
+    @Test
+    fun e2e_02_scanningIsNeverSavedAsAPin() {
+        val list = ArrayList<WifiRecord>()
+        flow(list, "Associated with D8:DA:C4:CF:57:22\nWPS PIN: Scanning\nWPA PSK: 'abc12345'\nAP SSID: 'TP-Link_5722'")
+        assertEquals(1, list.size)
+        assertEquals(listOf("TP-Link_5722", "abc12345", "", e2eMac), fieldsOf(list[0]))
+        assertEquals(fourLine(e2eMac, "", "abc12345", "TP-Link_5722"), list[0].notes)
+    }
+
+    @Test
+    fun e2e_03_invalidPinLengthsAndAnInvalidMacAreNeverInvented() {
+        for (pin in listOf("1234567", "123456789")) {
+            val list = ArrayList<WifiRecord>()
+            flow(list, "Associated with D8:DA:C4:CF:57:22\nWPS PIN: $pin\nWPA PSK: 'abc12345'\nAP SSID: 'Net'")
+            assertEquals(pin, 1, list.size)
+            assertEquals(pin, "", list[0].wps)
+            assertTrue(pin, list[0].notes.contains("WPS PIN: Not found"))
+            assertEquals(pin, e2eMac, list[0].mac)
+        }
+        val list = ArrayList<WifiRecord>()
+        flow(list, "Associated with D8DAC4CF572\nWPS PIN: '09236837'\nWPA PSK: 'abc12345'\nAP SSID: 'Net'")
+        assertEquals(1, list.size)
+        assertEquals("", list[0].mac)
+        assertTrue(list[0].notes.contains("MAC ADD: Not found"))
+        assertEquals("09236837", list[0].wps)
+    }
+
+    @Test
+    fun e2e_04_oneLabelAloneIsStillOneRecordWithThreeNotFoundLines() {
+        val list = ArrayList<WifiRecord>()
+        flow(list, "[*] AP SSID: 'Only'")
+        assertEquals(1, list.size)
+        assertEquals(fourLine("", "", "", "Only"), list[0].notes)
+    }
+
+    @Test
+    fun e2e_05_textWithoutValidInformationSavesNothing() {
+        val list = ArrayList<WifiRecord>()
+        val result = flow(list, "Status OK, uptime 12:30:45 on 2026-11-24, ip 192.168.1.1, v1.2.3.4, WPS PIN: Scanning")
+        assertTrue(list.isEmpty())
+        assertEquals(0, result.added + result.updated)
+    }
+
+    @Test
+    fun e2e_06_theSamePictureTwiceIsOneRecord() {
+        for (merge in listOf(true, false)) {
+            val list = ArrayList<WifiRecord>()
+            val first = flow(list, e2eScan, merge = merge)
+            val second = flow(list, e2eScan, merge = merge)
+            assertEquals(1, list.size)
+            assertEquals(1, first.added)
+            assertEquals(0, second.added)
+            assertEquals(1, second.updated)
+        }
+    }
+
+    @Test
+    fun e2e_07_sameMacAndTheWpsRules() {
+        val m = e2eMac
+        // different PINs: two records
+        val diff = ArrayList<WifiRecord>()
+        VaultLogic.importInto(diff, listOf(WifiRecord(ssid = "A", mac = m, wps = "11111111"), WifiRecord(ssid = "A", mac = m, wps = "22222222")), true, false)
+        assertEquals(2, diff.size)
+        // no PIN on both sides: one record
+        val none = ArrayList<WifiRecord>()
+        VaultLogic.importInto(none, listOf(WifiRecord(ssid = "A", mac = m), WifiRecord(ssid = "A", mac = m)), true, false)
+        assertEquals(1, none.size)
+        // PIN on one side: filled when the option is ON, two records when OFF
+        val on = ArrayList<WifiRecord>()
+        VaultLogic.importInto(on, listOf(WifiRecord(ssid = "A", mac = m), WifiRecord(ssid = "A", mac = m, wps = "11111111")), true, false)
+        assertEquals(1, on.size)
+        assertEquals("11111111", on[0].wps)
+        val off = ArrayList<WifiRecord>()
+        VaultLogic.importInto(off, listOf(WifiRecord(ssid = "A", mac = m), WifiRecord(ssid = "A", mac = m, wps = "11111111")), false, false)
+        assertEquals(2, off.size)
+    }
+
+    @Test
+    fun e2e_08_theSameMacWrittenInThreeWaysIsOneMac() {
+        val list = ArrayList<WifiRecord>()
+        flow(list, "AP SSID: 'H'\nMAC: d8-da-c4-cf-57-22", merge = false)
+        flow(list, "AP SSID: 'H'\nMAC: D8DAC4CF5722", merge = false)
+        flow(list, "AP SSID: 'H'\nAssociated with D8:DA:C4:CF:57:22", merge = false)
+        assertEquals(1, list.size)
+        assertEquals(e2eMac, list[0].mac)
+    }
+
+    @Test
+    fun e2e_09_aNetworkNameAloneNeverMakesADuplicate() {
+        val list = ArrayList<WifiRecord>()
+        VaultLogic.importInto(
+            list,
+            listOf(
+                WifiRecord(ssid = "Home", pass = "pass0001", mac = "AA:BB:CC:DD:EE:01"),
+                WifiRecord(ssid = "Home", pass = "pass0002", mac = "AA:BB:CC:DD:EE:02")
+            ),
+            true, true
+        )
+        assertEquals(2, list.size)
+    }
+
+    private val noteNoMac = "MAC ADD: Not found\nWPS PIN: Not found\nWPA PSK: X1234567\nAP SSID: Allah Meherban!"
+    private val noteWithMac = "MAC ADD: AA:BB:CC:DD:EE:FF\nWPS PIN: Not found\nWPA PSK: X1234567\nAP SSID: Allah Meherban!"
+
+    @Test
+    fun e2e_10_theSpecExample_bothOrdersGiveTheSameRecord() {
+        val a = ArrayList<WifiRecord>()
+        flow(a, noteNoMac, Sources.NOTE)
+        flow(a, noteWithMac, Sources.NOTE)
+        val b = ArrayList<WifiRecord>()
+        flow(b, noteWithMac, Sources.NOTE)
+        flow(b, noteNoMac, Sources.NOTE)
+        for (list in listOf(a, b)) {
+            assertEquals(1, list.size)
+            assertEquals(listOf("Allah Meherban!", "X1234567", "", "AA:BB:CC:DD:EE:FF"), fieldsOf(list[0]))
+            assertEquals(noteWithMac, list[0].notes)
+            assertEquals(1, list[0].notes.lines().count { it.startsWith("MAC ADD") })
+        }
+        assertEquals(a[0].notes, b[0].notes)
+    }
+
+    @Test
+    fun e2e_11_mergeRules() {
+        val diffPass = ArrayList<WifiRecord>()
+        VaultLogic.importInto(diffPass, listOf(WifiRecord(ssid = "Home", pass = "pass0001"), WifiRecord(ssid = "Home", pass = "pass0002")), true, true)
+        assertEquals(2, diffPass.size)
+        val diffName = ArrayList<WifiRecord>()
+        VaultLogic.importInto(diffName, listOf(WifiRecord(ssid = "Home", pass = "samepass1"), WifiRecord(ssid = "Office", pass = "samepass1")), true, true)
+        assertEquals(2, diffName.size)
+        val off = ArrayList<WifiRecord>()
+        VaultLogic.importInto(
+            off,
+            listOf(
+                WifiRecord(ssid = "Home", pass = "samepass1", mac = "AA:BB:CC:DD:EE:01"),
+                WifiRecord(ssid = "Home", pass = "samepass1", mac = "AA:BB:CC:DD:EE:02")
+            ),
+            true, false
+        )
+        assertEquals(2, off.size)
+    }
+
+    @Test
+    fun e2e_12_chainOfThreeMatchingRecordsBecomesOne() {
+        val list = ArrayList<WifiRecord>()
+        VaultLogic.importInto(list, listOf(WifiRecord(ssid = "Home", pass = "pw12345678")), true, true)
+        VaultLogic.importInto(list, listOf(WifiRecord(ssid = "Home", pass = "pw12345678", mac = e2eMac)), true, true)
+        VaultLogic.importInto(list, listOf(WifiRecord(ssid = "Home", pass = "pw12345678", wps = "12345670")), true, true)
+        assertEquals(1, list.size)
+        assertEquals(e2eMac, list[0].mac)
+        assertEquals("12345670", list[0].wps)
+    }
+
+    @Test
+    fun e2e_13_documentedToday_mergeOnJoinsSameMacDifferentPinsWhenNameAndPasswordMatch_theFirstPinIsKept() {
+        val records = listOf(
+            WifiRecord(ssid = "Home", pass = "pw12345678", mac = e2eMac, wps = "11111111"),
+            WifiRecord(ssid = "Home", pass = "pw12345678", mac = e2eMac, wps = "22222222")
+        )
+        val on = ArrayList<WifiRecord>()
+        val result = VaultLogic.importInto(on, records, true, true)
+        assertEquals(1, on.size)
+        assertEquals("11111111", on[0].wps)
+        assertEquals(1, result.updated)
+        // with the merge option OFF the Step 2 rule applies: two findings, two records
+        val off = ArrayList<WifiRecord>()
+        VaultLogic.importInto(off, records.map { it.copy(id = java.util.UUID.randomUUID().toString()) }, true, false)
+        assertEquals(2, off.size)
+    }
+
+    @Test
+    fun e2e_14_theSameWifiQrTwice() {
+        val qr = WifiQr.parse("WIFI:T:WPA;S:Home;P:pass123;;")!!
+        val on = ArrayList<WifiRecord>()
+        VaultLogic.importInto(on, listOf(qr.toRecord(Sources.QR)), true, true)
+        val second = VaultLogic.importInto(on, listOf(qr.toRecord(Sources.QR)), true, true)
+        assertEquals(1, on.size)
+        assertEquals(1, second.updated)
+        assertEquals("QR", on[0].source)
+        assertEquals("Home", on[0].ssid)
+        assertEquals("pass123", on[0].pass)
+        // a QR has no MAC, so with the merge option OFF nothing can tell the two apart: two records
+        val off = ArrayList<WifiRecord>()
+        VaultLogic.importInto(off, listOf(qr.toRecord(Sources.IMAGE_QR)), true, false)
+        VaultLogic.importInto(off, listOf(qr.toRecord(Sources.IMAGE_QR)), true, false)
+        assertEquals(2, off.size)
+        assertEquals("Image QR", off[0].source)
+    }
+
+    @Test
+    fun e2e_15_csvRowKeepsItsNameWhenPinAndMacAreInvalidAndEmptyRowsAreSkipped() {
+        val csv = "ssid,pass,wps,mac,source,timestamp,notes,favorite\n" +
+            "Home,pw12345678,12345,AA:BB:CC:DD,Note,5,,false\n" +
+            ",,,,,,,"
+        val list = ArrayList<WifiRecord>()
+        val result = flow(list, csv, Sources.NOTE)
+        assertEquals(1, list.size)
+        assertEquals(1, result.added)
+        assertEquals(listOf("Home", "pw12345678", "", ""), fieldsOf(list[0]))
+    }
+
+    @Test
+    fun e2e_16_manualEntry() {
+        val ok = ManualEntry.check("Home", "pw12345678", "12345670", "aa-bb-cc-dd-ee-ff", savedWps = null)
+        assertEquals(null, ok.error)
+        assertEquals("12345670", ok.wps)
+        assertEquals("AA:BB:CC:DD:EE:FF", ok.mac)
+        assertTrue(ManualEntry.check("Home", "pw12345678", "1234567", "", savedWps = null).error != null)
+        val list = arrayListOf(WifiRecord(ssid = "Home", mac = "AA:BB:CC:DD:EE:FF"))
+        val result = VaultLogic.importInto(
+            list, listOf(WifiRecord(ssid = "Home", pass = "pw12345678", mac = ok.mac, source = Sources.MANUAL)), true, true
+        )
+        assertEquals(1, result.updated)
+        assertEquals(0, result.added)
+        assertEquals(1, list.size)
+        assertEquals("pw12345678", list[0].pass)
+    }
+
+    @Test
+    fun e2e_17_editThePasswordThenCopyAllAndPasteBack() {
+        val list = ArrayList<WifiRecord>()
+        flow(list, e2eScan)
+        val before = list[0]
+        val r = NoteSync.reconcile(
+            before.ssid, before.pass, before.wps, before.mac, before.notes,
+            before.ssid, "brandnew9", before.wps, before.mac, before.notes
+        )
+        list[0] = before.copy(ssid = r.ssid, pass = r.pass, wps = r.wps, mac = r.mac, notes = r.notes)
+        assertEquals(fourLine(e2eMac, "09236837", "brandnew9", "TP-Link_5722"), list[0].notes)
+        val text = NoteParser.formatAll(list)
+        assertFalse(text.contains("abc12345"))
+        val back = ArrayList<WifiRecord>()
+        VaultLogic.importInto(back, VaultLogic.parseAny(text, Sources.NOTE), true, true)
+        assertEquals(1, back.size)
+        assertEquals(fieldsOf(list[0]), fieldsOf(back[0]))
+    }
+
+    @Test
+    fun e2e_18_sortingAndScrollRestoreAfterAMergeDeletedARecord() {
+        val r1 = WifiRecord(id = "r1", ssid = "Zed", pass = "pwzzzzzz", timestamp = 100)
+        val r2 = WifiRecord(id = "r2", ssid = "Alpha", pass = "pwaaaaaa", timestamp = 200)
+        val r3 = WifiRecord(id = "r3", ssid = "zed", pass = "pwzzzzzz", mac = "AA:BB:CC:DD:EE:FF", timestamp = 300)
+        val list = ArrayList<WifiRecord>()
+        VaultLogic.importInto(list, listOf(r1, r2, r3), true, true)
+        assertEquals(listOf("r1", "r2"), list.map { it.id }) // r3 was merged into r1, which keeps its id
+        val az = SavedSort.sort(list, SavedSort.AZ)
+        assertEquals(listOf("r2", "r1"), az.map { it.id })
+        assertEquals(az, SavedSort.sort(list.reversed(), SavedSort.AZ))
+        val time = SavedSort.sort(list, SavedSort.TIME)
+        assertEquals(listOf("r1", "r2"), time.map { it.id }) // the merge kept the newer time
+        assertEquals(time, SavedSort.sort(list.reversed(), SavedSort.TIME))
+        // the scroll anchor was the record that no longer exists
+        assertEquals(1, resolveRestoreIndex(az.map { it.id }, "r3", 5))
+        assertEquals(0, resolveRestoreIndex(az.map { it.id }, "r3", 0))
+    }
+
+    @Test
+    fun e2e_19_olderLooserDataDoesNotCrashAndLosesNoRecord() {
+        // an old backup text and an old CSV: the 4-digit PIN becomes blank, the dashed MAC is normalized
+        val txt = "SSID: Old\nPASS: pw12345678\nWPS: 1234\nMAC: aa-bb-cc-dd-ee-ff"
+        val csv = "ssid,pass,wps,mac\nOld2,pw12345678,1234,aa-bb-cc-dd-ee-ff"
+        for (text in listOf(txt, csv)) {
+            val list = ArrayList<WifiRecord>()
+            flow(list, text, Sources.NOTE)
+            assertEquals(1, list.size)
+            assertEquals("", list[0].wps)
+            assertEquals("AA:BB:CC:DD:EE:FF", list[0].mac)
+            assertEquals("pw12345678", list[0].pass)
+        }
+        // records already stored with older data stay as they are until something touches them
+        val legacy = WifiRecord(
+            ssid = "H", mac = "aa-bb-cc-dd-ee-ff", wps = "1234",
+            notes = fourLine("AA:BB:CC:DD:EE:FF", "", "x", "H") + "\n" + fourLine("AA:BB:CC:DD:EE:FF", "", "y", "H")
+        )
+        val list = arrayListOf(legacy)
+        assertEquals(0, VaultLogic.mergeSaved(list))
+        assertEquals(2, SavedSort.sort(list + WifiRecord(ssid = "Z"), SavedSort.AZ).size)
+        // a new scan of the same access point is found as a duplicate and the two note blocks become one
+        VaultLogic.importInto(list, listOf(WifiRecord(ssid = "H", mac = "AA:BB:CC:DD:EE:FF")), true, true)
+        assertEquals(1, list.size)
+        assertEquals("1234", list[0].wps)
+        assertEquals("aa-bb-cc-dd-ee-ff", list[0].mac) // a stored value is never repaired
+        assertEquals(1, list[0].notes.lines().count { it.startsWith("MAC ADD") })
+        assertEquals(1, list[0].notes.lines().count { it.startsWith("WPA PSK") })
+    }
+
+    private fun bulkRecords(): List<WifiRecord> {
+        val incoming = ArrayList<WifiRecord>()
+        // 6 copies of one record: 1 stays, 5 are exact duplicates (same MAC, same PIN)
+        repeat(6) { incoming.add(WifiRecord(ssid = "Exact", pass = "pwexact01", wps = "10000000", mac = "AA:00:00:00:00:00")) }
+        // 4 pairs with the same MAC and different PINs (different names and passwords): 8 stay
+        for (k in 1..4) {
+            incoming.add(WifiRecord(ssid = "Pa$k", pass = "ppa0000$k", wps = "2000000$k", mac = "BB:00:00:00:00:0$k"))
+            incoming.add(WifiRecord(ssid = "Pb$k", pass = "ppb0000$k", wps = "3000000$k", mac = "BB:00:00:00:00:0$k"))
+        }
+        // 3 pairs with the same name and password (the second one has a MAC): 3 stay
+        for (k in 1..3) {
+            incoming.add(WifiRecord(ssid = "Q$k", pass = "pq00000$k"))
+            incoming.add(WifiRecord(ssid = "Q$k", pass = "pq00000$k", mac = "CC:00:00:00:00:0$k"))
+        }
+        // 10 different records: 10 stay
+        for (k in 1..10) incoming.add(WifiRecord(ssid = "Uniq$k", pass = "puniq$k"))
+        return incoming
+    }
+
+    @Test
+    fun e2e_20_bulkLikeSequenceOfThirtyRecords() {
+        val incoming = bulkRecords()
+        assertEquals(30, incoming.size) // 6 + 8 + 6 + 10
+        val list = ArrayList<WifiRecord>()
+        val result = VaultLogic.importInto(list, incoming, true, true)
+        // by hand: 1 (Exact) + 8 (pairs with different PINs) + 3 (merged name+password pairs) + 10 = 22
+        assertEquals(22, list.size)
+        assertEquals(22, result.added)
+        assertEquals(8, result.updated) // 5 exact duplicates + 3 name+password merges
+        assertEquals(30, result.found)
+    }
+
+    @Test
+    fun e2e_21_runningThePipelineAgainOnTheCopyAllTextChangesNothing() {
+        val list = ArrayList<WifiRecord>()
+        VaultLogic.importInto(list, bulkRecords(), true, true)
+        val before = list.map { fieldsOf(it) }.toSet()
+        val again = VaultLogic.importInto(list, VaultLogic.parseAny(NoteParser.formatAll(list), Sources.NOTE), true, true)
+        assertEquals(22, list.size)
+        assertEquals(0, again.added)
+        assertEquals(before, list.map { fieldsOf(it) }.toSet())
+    }
+
     @Test
     fun mergeKeepsTheSourceImage() {
         val withPicture = WifiRecord(

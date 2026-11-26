@@ -74,6 +74,9 @@ fun DetailScreen(vm: MainViewModel, id: String) {
     var wps by remember(id) { mutableStateOf(existing?.wps ?: "") }
     var mac by remember(id) { mutableStateOf(existing?.mac ?: "") }
     var notes by remember(id) { mutableStateOf(existing?.notes ?: vm.takePendingNotes()) }
+    // What the page looked like when it was opened: tells "the user changed it" from "it was already so".
+    val opened = remember(id) { existing }
+    val openNotes = remember(id) { notes }
     // The picture this record was read from: the one just picked, or the one saved with it.
     val pickedUri by remember(id) { mutableStateOf(vm.takePendingImage()) }
     val pictureUri by remember(id) {
@@ -114,21 +117,25 @@ fun DetailScreen(vm: MainViewModel, id: String) {
             OutlinedTextField(
                 value = ssid, onValueChange = { ssid = it },
                 label = { Text("SSID (network name)") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = pass, onValueChange = { pass = it },
                 label = { Text("Password") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = wps, onValueChange = { wps = it },
                 label = { Text("WPS PIN (digits only)") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
                 value = mac, onValueChange = { mac = it },
                 label = { Text("MAC, like AA:BB:CC:DD:EE:FF") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -160,19 +167,29 @@ fun DetailScreen(vm: MainViewModel, id: String) {
                     if (problem != null) {
                         showToast(context, problem)
                     } else {
+                        // One cleaned set of values: the fields and the Notes are made together, so the
+                        // saved Notes always show what the saved fields say.
+                        val synced = NoteSync.reconcile(
+                            savedSsid = opened?.ssid ?: "", savedPass = opened?.pass ?: "",
+                            savedWps = opened?.wps ?: "", savedMac = opened?.mac ?: "",
+                            openNotes = openNotes,
+                            ssid = checked.ssid, pass = checked.pass, wps = checked.wps, mac = checked.mac,
+                            notes = notes
+                        )
                         val base = existing ?: WifiRecord(id = id, source = Sources.MANUAL)
                         val updated = base.copy(
-                            ssid = checked.ssid,
-                            pass = checked.pass,
-                            wps = checked.wps,
-                            mac = checked.mac,
-                            notes = NoteSync.apply(notes, checked.ssid, checked.pass, checked.wps, checked.mac),
+                            ssid = synced.ssid,
+                            pass = synced.pass,
+                            wps = synced.wps,
+                            mac = synced.mac,
+                            notes = synced.notes,
                             favorite = favorite,
                             imageUri = pictureUri?.toString() ?: "",
                             imageName = pictureName
                         )
                         val result = vm.saveRecord(updated)
-                        showToast(context, Feedback.manual(result))
+                        val refused = NoteSync.rejectedMessage(synced.rejected)
+                        showToast(context, (Feedback.manual(result) + " " + refused).trim())
                         vm.goBack()
                     }
                 }

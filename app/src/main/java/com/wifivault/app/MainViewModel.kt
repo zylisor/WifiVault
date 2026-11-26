@@ -110,12 +110,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     var savedOnlyFavorites: Boolean by mutableStateOf(false)
         private set
 
-    // Named update* rather than set*, so the names do not clash with the property setters above.
-    fun updateSavedQuery(value: String) {
+    fun setSavedQuery(value: String) {
         savedQuery = value
     }
 
-    fun updateSavedOnlyFavorites(value: Boolean) {
+    fun setSavedOnlyFavorites(value: Boolean) {
         savedOnlyFavorites = value
     }
 

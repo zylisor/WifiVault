@@ -600,48 +600,169 @@ object NoteSync {
         RegexOption.IGNORE_CASE
     )
 
-    private val titles = linkedMapOf(
-        "MACADD" to "MAC ADD",
-        "WPSPIN" to "WPS PIN",
-        "WPAPSK" to "WPA PSK",
-        "APSSID" to "AP SSID"
-    )
+    private val lineBreaks = Regex("[\\r\\n]+")
+
+    /** The four fields, in the order of the four note lines. */
+    private enum class Field(val key: String, val title: String) {
+        MAC("MACADD", "MAC ADD"),
+        WPS("WPSPIN", "WPS PIN"),
+        PSK("WPAPSK", "WPA PSK"),
+        SSID("APSSID", "AP SSID")
+    }
+
+    private fun keyOf(label: String): String =
+        label.uppercase().replace(Regex("[^A-Z]"), "")
+
+    /** A value written into a note line: one line only (line breaks become a space). */
+    private fun oneLine(value: String): String = value.replace(lineBreaks, " ").trim()
 
     private fun valueOrNotFound(value: String): String =
-        if (value.isBlank()) LabelNote.NOT_FOUND else value
+        oneLine(value).ifEmpty { LabelNote.NOT_FOUND }
+
+    private fun isNoValue(v: String): Boolean =
+        v.isBlank() || v.equals(LabelNote.NOT_FOUND, ignoreCase = true) ||
+            v.equals("none", ignoreCase = true) || v.equals("n/a", ignoreCase = true)
 
     /** True when the notes contain at least one of the four label lines. */
     fun hasLabelLines(notes: String): Boolean =
         notes.lines().any { labelLine.matchEntire(it.trim()) != null }
 
-    /** Returns the notes with the four label lines rewritten from the current field values. */
+    /**
+     * Returns the notes with the four label lines rewritten from the field values: exactly one line
+     * of each, in the order MAC ADD, WPS PIN, WPA PSK, AP SSID, written as "MAC ADD: value" (a blank
+     * field reads "Not found"). The block sits where the first label line was. Any other text is kept
+     * as it was, in its place. Notes without any of the four labels (QR, manual, CSV, free text,
+     * empty) are returned exactly unchanged: no block is ever created for them. Applying it twice
+     * gives the same text as once.
+     */
     fun apply(notes: String, ssid: String, pass: String, wps: String, mac: String): String {
         if (notes.isBlank()) return notes
+        if (!hasLabelLines(notes)) return notes
         val wanted = mapOf(
-            "MACADD" to valueOrNotFound(mac),
-            "WPSPIN" to valueOrNotFound(wps),
-            "WPAPSK" to valueOrNotFound(pass),
-            "APSSID" to valueOrNotFound(ssid)
+            Field.MAC.key to valueOrNotFound(mac),
+            Field.WPS.key to valueOrNotFound(wps),
+            Field.PSK.key to valueOrNotFound(pass),
+            Field.SSID.key to valueOrNotFound(ssid)
         )
+        val block = Field.values().map { "${it.title}: ${wanted.getValue(it.key)}" }
         val out = ArrayList<String>()
-        val seen = HashSet<String>()
-        var touched = false
+        var placed = false
         for (line in notes.lines()) {
-            val m = labelLine.matchEntire(line.trim())
-            if (m == null) {
-                out.add(line)
+            if (labelLine.matchEntire(line.trim()) != null) {
+                if (!placed) {
+                    out.addAll(block)
+                    placed = true
+                }
             } else {
-                touched = true
-                val key = m.groupValues[1].uppercase().replace(Regex("[^A-Z]"), "")
-                val title = titles[key]
-                if (title != null && seen.add(key)) out.add("$title: ${wanted.getValue(key)}")
+                out.add(line)
             }
         }
-        if (!touched) return notes
-        for ((key, title) in titles) {
-            if (key !in seen) out.add("$title: ${wanted.getValue(key)}")
+        // No trailing blank lines (and \r\n input becomes \n).
+        return out.joinToString("\n").trimEnd()
+    }
+
+    /** What the first label line of this field says, or null when the notes have no such line. */
+    private fun lineValue(notes: String, field: Field): String? {
+        for (line in notes.lines()) {
+            val m = labelLine.matchEntire(line.trim()) ?: continue
+            if (keyOf(m.groupValues[1]) == field.key) return m.groupValues[2]
         }
-        return out.joinToString("\n").trim()
+        return null
+    }
+
+    /** The comparable form of a text from a note line: one line, and "Not found" and friends = "". */
+    private fun comparable(raw: String): String {
+        val v = oneLine(raw)
+        return if (isNoValue(v)) "" else v
+    }
+
+    /**
+     * A value typed into a note line, checked with the strict rules (never guessed): the normalized
+     * value ("" for none), or null when it is not valid. A MAC needs 12 hex digits (and must not be
+     * all-zero or all-FF); a WPS PIN needs exactly 8 digits (spaces and dashes are removed first);
+     * a name or password is any other text.
+     */
+    private fun typedValue(field: Field, raw: String): String? {
+        val v = oneLine(raw)
+        if (isNoValue(v)) return ""
+        return when (field) {
+            Field.SSID, Field.PSK -> v
+            Field.MAC -> Fields.normalizeMac(v).takeIf { Fields.isRealMac(it) }
+            Field.WPS -> {
+                val digits = v.filter { it != ' ' && it != '-' }
+                if (digits.length == 8 && digits.all { it in '0'..'9' }) digits else null
+            }
+        }
+    }
+
+    private fun sameValue(field: Field, a: String, b: String): Boolean =
+        if (field == Field.MAC) {
+            Fields.normalizeMac(a).ifEmpty { a.trim() } == Fields.normalizeMac(b).ifEmpty { b.trim() }
+        } else {
+            a.trim() == b.trim()
+        }
+
+    /** The result of [reconcile]: the final fields, the synced notes, and which note lines were refused. */
+    data class Reconciled(
+        val ssid: String,
+        val pass: String,
+        val wps: String,
+        val mac: String,
+        val notes: String,
+        val rejected: List<String>
+    )
+
+    /**
+     * Decides, field by field, what is saved when the user presses Save on the Details page.
+     *  - Field changed (also when the note line was changed too): the main field wins.
+     *  - Field NOT changed but its label line in the Notes was edited: the typed value is read back
+     *    into the field if it is valid; if it is not valid the old value stays, the line is restored
+     *    and the field is listed in [Reconciled.rejected].
+     *  - Nothing changed: nothing changes.
+     * "Changed" is judged against the values the page had when it was opened: [saved*] are the saved
+     * field values (blank for a new record) and [openNotes] the notes at that time, so an old note
+     * that was already out of date is never read back by mistake. The notes are then synced with
+     * [apply] using the final values, so notes and fields can never disagree.
+     */
+    fun reconcile(
+        savedSsid: String, savedPass: String, savedWps: String, savedMac: String,
+        openNotes: String,
+        ssid: String, pass: String, wps: String, mac: String,
+        notes: String
+    ): Reconciled {
+        val saved = mapOf(Field.SSID to savedSsid, Field.PSK to savedPass, Field.WPS to savedWps, Field.MAC to savedMac)
+        val now = mapOf(Field.SSID to ssid, Field.PSK to pass, Field.WPS to wps, Field.MAC to mac)
+        val result = HashMap<Field, String>()
+        val rejected = ArrayList<String>()
+        for (f in Field.values()) {
+            val field = now.getValue(f)
+            result[f] = field
+            val fieldChanged = !sameValue(f, field, saved.getValue(f))
+            if (fieldChanged) continue // the main field wins
+            val typed = lineValue(notes, f) ?: continue
+            val before = lineValue(openNotes, f)
+            // A line that was not there before and says "Not found" is not a request to clear the field.
+            val lineChanged = if (before == null) comparable(typed).isNotEmpty() else comparable(typed) != comparable(before)
+            if (!lineChanged) continue
+            val checked = typedValue(f, typed)
+            if (checked == null) rejected.add(f.title) else result[f] = checked
+        }
+        val finalSsid = result.getValue(Field.SSID)
+        val finalPass = result.getValue(Field.PSK)
+        val finalWps = result.getValue(Field.WPS)
+        val finalMac = result.getValue(Field.MAC)
+        return Reconciled(
+            ssid = finalSsid, pass = finalPass, wps = finalWps, mac = finalMac,
+            notes = apply(notes, finalSsid, finalPass, finalWps, finalMac),
+            rejected = rejected
+        )
+    }
+
+    /** "Notes line for WPS PIN was not valid, kept the old value." (empty when nothing was refused). */
+    fun rejectedMessage(rejected: List<String>): String = when (rejected.size) {
+        0 -> ""
+        1 -> "Notes line for ${rejected[0]} was not valid, kept the old value."
+        else -> "Notes lines for ${rejected.joinToString(" and ")} were not valid, kept the old values."
     }
 }
 
@@ -835,7 +956,8 @@ object Csv {
                 WifiRecord(
                     ssid = ssid, pass = pass, wps = wps, mac = mac,
                     source = source, timestamp = ts,
-                    notes = col(row, "notes").trim(), favorite = fav
+                    // Notes that carry the four label lines are brought in line with the cleaned fields.
+                    notes = NoteSync.apply(col(row, "notes").trim(), ssid, pass, wps, mac), favorite = fav
                 )
             )
         }
