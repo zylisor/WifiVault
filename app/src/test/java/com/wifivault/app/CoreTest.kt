@@ -2264,7 +2264,7 @@ class CoreTest {
     fun submitRefusesABadMacTypedInTheField() {
         assertEquals(
             ManualEntry.MSG_MAC,
-            ManualEntry.submit("Home", "secret123", "", "AA:BB:CC:DD:EE", "").error
+            ManualEntry.submit("Home", "secret123", "", "AA:BB:CC:DD:EE", "", openNotes = "").error
         )
     }
 
