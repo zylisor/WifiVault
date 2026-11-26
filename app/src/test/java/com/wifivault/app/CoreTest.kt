@@ -2309,4 +2309,80 @@ class CoreTest {
         assertEquals(null, s.error)
         assertEquals("1234", s.wps)
     }
+
+    // ---------- Step 10: the Termux / Pixiewps screenshot ----------
+
+    /** The lines that screenshot prints, in the order they appear (terminal chrome left out). */
+    private val termuxPixiewps = listOf(
+        "E9DC2",
+        "[P] AuthKey: CB7F0B68D762D28926853BEDF0DFB7CF4CA1B2529EDB662857F57CC4E0605F33",
+        "[*] Received WPS Message M3",
+        "[P] E-Hash1: 891536F342530B3363BFF6BD686635A7BC34AAE2C4CB3EADAA900E6E67717215D",
+        "[P] E-Hash2: 270C65ED6E9AD01ED6198C665376308C64FD5A7F9DA00DB07E75519D22F5F6E8",
+        "[*] Sending WPS Message M4...",
+        "[*] Received WSC NACK",
+        "[-] Error: wrong PIN code",
+        "[*] Running Pixiewps...",
+        "Pixiewps 1.4",
+        "[?] Mode:     1 (RT/MT/CL)",
+        "[*] Seed N1:  0x3d4b3a6c",
+        "[*] Seed ES1: 0xa65e6d4e",
+        "[*] Seed ES2: 0x0699dce1",
+        "[*] PSK1:     9b7e040d0d6d2088d75294343bbdaa9bdb",
+        "[*] PSK2:     d563704cd0a651e2d7e6d729f61eee4a",
+        "[*] ES1:      bcb5bbc9abf6f9a2854c9aee7722",
+        "[*] ES2:      d77bd44307e7a06ea0ea50967f44e6b9",
+        "[+] WPS pin:  20560584",
+        "[*] Time taken: 0 s 175 ms",
+        "[*] Trying PIN '20560584'...",
+        "[*] Scanning...",
+        "[*] Associating with AP...",
+        "[+] Associated with 50:D4:F7:AC:B9:EC (ESSID: Kamal (Nedasa))",
+        "[*] Sending EAPOL Start...",
+        "[*] Received Identity Request",
+        "[*] Sending Identity Response...",
+        "[*] Received WPS Message M1",
+        "[*] Received WPS Message M2",
+        "[*] Received WPS Message M3",
+        "[*] Received WPS Message M4",
+        "[*] Received WPS Message M5",
+        "[+] The first half of the PIN is valid",
+        "[*] Received WPS Message M6",
+        "[*] Received WPS Message M7",
+        "[+] WPS PIN: '20560584'",
+        "[+] AP SSID: 'Kamal (Nedasa)'"
+    )
+
+    @Test
+    fun termuxPixiewpsScreenshotGivesMacPinAndName() {
+        val records = NoteParser.parse(termuxPixiewps.joinToString("\n"), Sources.OCR)
+        assertEquals(1, records.size)
+        assertEquals("50:D4:F7:AC:B9:EC", records[0].mac)
+        assertEquals("20560584", records[0].wps)
+        assertEquals("Kamal (Nedasa)", records[0].ssid)
+        // That run never printed a WPA PSK, so there is no password to save.
+        assertEquals("", records[0].pass)
+        assertEquals(
+            "MAC ADD: 50:D4:F7:AC:B9:EC\n" +
+                "WPS PIN: 20560584\n" +
+                "WPA PSK: Not found\n" +
+                "AP SSID: Kamal (Nedasa)",
+            records[0].notes
+        )
+    }
+
+    @Test
+    fun termuxTextWithThePskLineFillsTheFourthLineToo() {
+        val text = (termuxPixiewps + "[+] WPA PSK: 'amir1234'").joinToString("\n")
+        val records = NoteParser.parse(text, Sources.OCR)
+        assertEquals(1, records.size)
+        assertEquals("amir1234", records[0].pass)
+        assertEquals(
+            "MAC ADD: 50:D4:F7:AC:B9:EC\n" +
+                "WPS PIN: 20560584\n" +
+                "WPA PSK: amir1234\n" +
+                "AP SSID: Kamal (Nedasa)",
+            records[0].notes
+        )
+    }
 }
