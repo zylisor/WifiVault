@@ -1360,6 +1360,62 @@ object ManualEntry {
         }
         return Checked(name, password, wpsOut, macOut)
     }
+
+    /** What the Details page should save, or [error] with the message to show instead. */
+    data class Submission(
+        val ssid: String = "",
+        val pass: String = "",
+        val wps: String = "",
+        val mac: String = "",
+        val notes: String = "",
+        val rejected: List<String> = emptyList(),
+        val error: String? = null
+    )
+
+    /**
+     * The whole Save of the Details page, in one place: the typed fields are checked first (a MAC
+     * or a PIN that is not valid is refused), then a valid value typed only in a four-line Notes
+     * block is read back into its field (see [NoteSync.reconcile]) — also when every main field is
+     * still empty, which is how a four-line block pasted into the Notes becomes a record. The Notes
+     * are rewritten from the final fields last, so they can never disagree with them.
+     * A page with nothing in the fields and nothing to read back is refused with [MSG_EMPTY].
+     */
+    fun submit(
+        ssid: String,
+        pass: String,
+        wps: String,
+        mac: String,
+        notes: String,
+        openNotes: String,
+        savedSsid: String = "",
+        savedPass: String = "",
+        savedWps: String? = null,
+        savedMac: String = ""
+    ): Submission {
+        val checked = check(ssid, pass, wps, mac, savedWps)
+        val problem = checked.error
+        // Only "nothing was typed at all" may still be rescued from the Notes. A bad MAC or PIN is
+        // refused here, so an invalid value never reaches a record.
+        if (problem != null && problem != MSG_EMPTY) return Submission(error = problem)
+        val synced = NoteSync.reconcile(
+            savedSsid = savedSsid, savedPass = savedPass,
+            savedWps = savedWps ?: "", savedMac = savedMac,
+            openNotes = openNotes,
+            ssid = checked.ssid, pass = checked.pass, wps = checked.wps, mac = checked.mac,
+            notes = notes
+        )
+        val final = check(synced.ssid, synced.pass, synced.wps, synced.mac, savedWps)
+        val finalProblem = final.error
+        if (finalProblem != null) return Submission(error = finalProblem)
+        return Submission(
+            ssid = final.ssid,
+            pass = final.pass,
+            wps = final.wps,
+            mac = final.mac,
+            notes = synced.notes,
+            rejected = synced.rejected
+        )
+    }
 }
 
 /* ------------------------------------------------------------------ */

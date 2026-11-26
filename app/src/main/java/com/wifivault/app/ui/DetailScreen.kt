@@ -162,33 +162,31 @@ fun DetailScreen(vm: MainViewModel, id: String) {
             Button(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    val checked = ManualEntry.check(ssid, pass, wps, mac, savedWps = existing?.wps)
-                    val problem = checked.error
+                    // Fields first, then any valid value typed only in the four-line Notes block;
+                    // the Notes are rewritten from the final fields, so the two can never disagree.
+                    val submission = ManualEntry.submit(
+                        ssid = ssid, pass = pass, wps = wps, mac = mac,
+                        notes = notes, openNotes = openNotes,
+                        savedSsid = opened?.ssid ?: "", savedPass = opened?.pass ?: "",
+                        savedWps = opened?.wps, savedMac = opened?.mac ?: ""
+                    )
+                    val problem = submission.error
                     if (problem != null) {
                         showToast(context, problem)
                     } else {
-                        // One cleaned set of values: the fields and the Notes are made together, so the
-                        // saved Notes always show what the saved fields say.
-                        val synced = NoteSync.reconcile(
-                            savedSsid = opened?.ssid ?: "", savedPass = opened?.pass ?: "",
-                            savedWps = opened?.wps ?: "", savedMac = opened?.mac ?: "",
-                            openNotes = openNotes,
-                            ssid = checked.ssid, pass = checked.pass, wps = checked.wps, mac = checked.mac,
-                            notes = notes
-                        )
                         val base = existing ?: WifiRecord(id = id, source = Sources.MANUAL)
                         val updated = base.copy(
-                            ssid = synced.ssid,
-                            pass = synced.pass,
-                            wps = synced.wps,
-                            mac = synced.mac,
-                            notes = synced.notes,
+                            ssid = submission.ssid,
+                            pass = submission.pass,
+                            wps = submission.wps,
+                            mac = submission.mac,
+                            notes = submission.notes,
                             favorite = favorite,
                             imageUri = pictureUri?.toString() ?: "",
                             imageName = pictureName
                         )
                         val result = vm.saveRecord(updated)
-                        val refused = NoteSync.rejectedMessage(synced.rejected)
+                        val refused = NoteSync.rejectedMessage(submission.rejected)
                         showToast(context, (Feedback.manual(result) + " " + refused).trim())
                         vm.goBack()
                     }

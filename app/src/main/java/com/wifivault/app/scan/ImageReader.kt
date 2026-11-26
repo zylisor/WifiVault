@@ -27,6 +27,9 @@ import java.io.IOException
 
 data class ImageResult(val records: List<WifiRecord>)
 
+/** A picture ready for ML Kit: the bitmap, and the quarter turns its EXIF tag asks for. */
+private data class Decoded(val bitmap: android.graphics.Bitmap, val rotation: Int)
+
 /**
  * Reads one image at a time: first looks for a Wi-Fi QR code, otherwise runs OCR on the text.
  * Each bitmap is freed right after use so memory stays flat even for hundreds of images.
@@ -53,7 +56,27 @@ class ImageReader(private val context: Context) {
         recognizer?.close()
     }
 
-    private fun decode(uri: Uri): Bitmap {
+    /**
+     * The quarter turns a photo asks for (EXIF orientation). A screenshot has none and gives 0, so
+     * it is read exactly as before; a photo taken in the hand is read the right way up.
+     */
+    private fun exifRotation(uri: Uri): Int = try {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            when (android.media.ExifInterface(stream).getAttributeInt(
+                android.media.ExifInterface.TAG_ORIENTATION,
+                android.media.ExifInterface.ORIENTATION_NORMAL
+            )) {
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+        } ?: 0
+    } catch (e: Throwable) {
+        0
+    }
+
+    private fun decode(uri: Uri): Decoded {
         val resolver = context.contentResolver
         val bounds = BitmapFactory.Options()
         bounds.inJustDecodeBounds = true
@@ -69,14 +92,16 @@ class ImageReader(private val context: Context) {
         options.inSampleSize = sample
         val second = resolver.openInputStream(uri) ?: throw IOException("Cannot open image")
         val bitmap = second.use { BitmapFactory.decodeStream(it, null, options) }
-        return bitmap ?: throw IOException("Cannot read image")
+            ?: throw IOException("Cannot read image")
+        return Decoded(bitmap, exifRotation(uri))
     }
 
     /** Raw text of every QR code found in the image (used by the gallery button). */
     suspend fun readQrValues(uri: Uri): List<String> {
-        val bitmap = withContext(Dispatchers.IO) { decode(uri) }
+        val decoded = withContext(Dispatchers.IO) { decode(uri) }
+        val bitmap = decoded.bitmap
         try {
-            val image = InputImage.fromBitmap(bitmap, 0)
+            val image = InputImage.fromBitmap(bitmap, decoded.rotation)
             val values = ArrayList<String>()
             for (b in barcodeScanner.process(image).await()) {
                 val raw = b.rawValue
@@ -90,9 +115,10 @@ class ImageReader(private val context: Context) {
 
     /** Wi-Fi records found in one image: QR first, then OCR. */
     suspend fun readWifi(uri: Uri): ImageResult {
-        val bitmap = withContext(Dispatchers.IO) { decode(uri) }
+        val decoded = withContext(Dispatchers.IO) { decode(uri) }
+        val bitmap = decoded.bitmap
         try {
-            val image = InputImage.fromBitmap(bitmap, 0)
+            val image = InputImage.fromBitmap(bitmap, decoded.rotation)
 
             val fromQr = ArrayList<WifiRecord>()
             for (b in barcodeScanner.process(image).await()) {
@@ -109,7 +135,10 @@ class ImageReader(private val context: Context) {
                 val retry = retryCopy(bitmap)
                 if (retry != null) {
                     try {
-                        val again = NoteParser.parse(readText(InputImage.fromBitmap(retry, 0)), Sources.OCR)
+                        val again = NoteParser.parse(
+                            readText(InputImage.fromBitmap(retry, decoded.rotation)),
+                            Sources.OCR
+                        )
                         if (again.isNotEmpty()) records = again
                     } finally {
                         retry.recycle()

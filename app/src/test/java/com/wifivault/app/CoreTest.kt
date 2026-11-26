@@ -2236,4 +2236,77 @@ class CoreTest {
         )
         assertEquals("content://media/1", VaultLogic.mergeKeepingMore(withPicture, other).imageUri)
     }
+
+    // ---------- Step 9: the Details page's Save, in one place ----------
+
+    private val fourLineBlock =
+        "MAC ADD: AA:BB:CC:DD:EE:FF\nWPS PIN: 12345678\nWPA PSK: secret123\nAP SSID: Home"
+
+    @Test
+    fun submitSavesAFourLineBlockPastedOnlyIntoTheNotes() {
+        // Every main field is still empty: the block in the Notes is the record.
+        val s = ManualEntry.submit("", "", "", "", fourLineBlock, openNotes = "")
+        assertEquals(null, s.error)
+        assertEquals("Home", s.ssid)
+        assertEquals("secret123", s.pass)
+        assertEquals("12345678", s.wps)
+        assertEquals("AA:BB:CC:DD:EE:FF", s.mac)
+        assertEquals(fourLineBlock, s.notes)
+        assertEquals(emptyList<String>(), s.rejected)
+    }
+
+    @Test
+    fun submitRefusesAnEmptyPage() {
+        assertEquals(ManualEntry.MSG_EMPTY, ManualEntry.submit("", "", "", "", "", "").error)
+    }
+
+    @Test
+    fun submitRefusesABadMacTypedInTheField() {
+        assertEquals(
+            ManualEntry.MSG_MAC,
+            ManualEntry.submit("Home", "secret123", "", "AA:BB:CC:DD:EE", "").error
+        )
+    }
+
+    @Test
+    fun submitLetsTheFieldWinOverItsNoteLine() {
+        val open = "MAC ADD: Not found\nWPS PIN: Not found\nWPA PSK: p1\nAP SSID: Old"
+        val typed = "MAC ADD: Not found\nWPS PIN: Not found\nWPA PSK: p1\nAP SSID: Other"
+        val s = ManualEntry.submit(
+            ssid = "New", pass = "p1", wps = "", mac = "",
+            notes = typed, openNotes = open,
+            savedSsid = "Old", savedPass = "p1"
+        )
+        assertEquals(null, s.error)
+        assertEquals("New", s.ssid)
+        assertEquals(
+            "MAC ADD: Not found\nWPS PIN: Not found\nWPA PSK: p1\nAP SSID: New",
+            s.notes
+        )
+    }
+
+    @Test
+    fun submitReadsBackAValidPinTypedOnlyInTheNotes() {
+        val open = "MAC ADD: Not found\nWPS PIN: Not found\nWPA PSK: pw1\nAP SSID: Home"
+        val typed = "MAC ADD: Not found\nWPS PIN: 09236837\nWPA PSK: pw1\nAP SSID: Home"
+        val s = ManualEntry.submit(
+            ssid = "Home", pass = "pw1", wps = "", mac = "",
+            notes = typed, openNotes = open,
+            savedSsid = "Home", savedPass = "pw1"
+        )
+        assertEquals(null, s.error)
+        assertEquals("09236837", s.wps)
+        assertEquals(emptyList<String>(), s.rejected)
+    }
+
+    @Test
+    fun submitKeepsAnOldPinThatIsNotChanged() {
+        // An old record may hold a PIN that would not pass today's rule; leaving it alone saves fine.
+        val s = ManualEntry.submit(
+            ssid = "Home", pass = "pw1", wps = "1234", mac = "",
+            notes = "", openNotes = "", savedSsid = "Home", savedPass = "pw1", savedWps = "1234"
+        )
+        assertEquals(null, s.error)
+        assertEquals("1234", s.wps)
+    }
 }
