@@ -484,8 +484,10 @@ data class LabelNote(
 object NoteParser {
     private enum class Kind { SSID, PASS, WPS, MAC }
 
+    // "MAC ADD" is the app's own label in the four-line notes, so the note parser must read it
+    // too: pasting only "MAC ADD: ..." (or a shortened four-line block) keeps its MAC.
     private val keyLine = Regex(
-        "^\\s*(ssid|essid|password|pass|psk|key|wps[\\s_\\-]*pin|wps|pin|mac(?:[\\s_\\-]*addr(?:ess)?)?|bssid)\\s*[:=]\\s*(.*)$",
+        "^\\s*(ssid|essid|password|pass|psk|key|wps[\\s_\\-]*pin|wps|pin|mac(?:[\\s_\\-]*(?:addr(?:ess)?|add))?|bssid)\\s*[:=]\\s*(.*)$",
         RegexOption.IGNORE_CASE
     )
 

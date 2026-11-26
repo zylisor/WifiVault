@@ -2473,4 +2473,15 @@ class CoreTest {
         // A MAC whose grouping is broken by a missing separator is still never repaired.
         assertEquals("", Fields.parseMacValue("50:D4:F7AC:B9:EC"))
     }
+
+    @Test
+    fun aShortenedFourLineBlockKeepsItsMac() {
+        // Pasting only the MAC and PIN lines of the four-line note used to drop the MAC, because the
+        // note parser knew "MAC:" and "MAC ADDRESS:" but not the app's own "MAC ADD:".
+        val records = NoteParser.parse("MAC ADD: F0:A7:31:1C:B2:46
+WPS PIN: 12345678", Sources.NOTE)
+        assertEquals(1, records.size)
+        assertEquals("F0:A7:31:1C:B2:46", records[0].mac)
+        assertEquals("12345678", records[0].wps)
+    }
 }
