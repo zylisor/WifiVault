@@ -1990,20 +1990,20 @@ class CoreTest {
     }
 
     private val noteNoMac = "MAC ADD: Not found\nWPS PIN: Not found\nWPA PSK: X1234567\nAP SSID: Allah Meherban!"
-    private val noteWithMac = "MAC ADD: AA:BB:CC:DD:EE:FF\nWPS PIN: Not found\nWPA PSK: X1234567\nAP SSID: Allah Meherban!"
+    private val noteWithMacSpec = "MAC ADD: AA:BB:CC:DD:EE:FF\nWPS PIN: Not found\nWPA PSK: X1234567\nAP SSID: Allah Meherban!"
 
     @Test
     fun e2e_10_theSpecExample_bothOrdersGiveTheSameRecord() {
         val a = ArrayList<WifiRecord>()
         flow(a, noteNoMac, Sources.NOTE)
-        flow(a, noteWithMac, Sources.NOTE)
+        flow(a, noteWithMacSpec, Sources.NOTE)
         val b = ArrayList<WifiRecord>()
-        flow(b, noteWithMac, Sources.NOTE)
+        flow(b, noteWithMacSpec, Sources.NOTE)
         flow(b, noteNoMac, Sources.NOTE)
         for (list in listOf(a, b)) {
             assertEquals(1, list.size)
             assertEquals(listOf("Allah Meherban!", "X1234567", "", "AA:BB:CC:DD:EE:FF"), fieldsOf(list[0]))
-            assertEquals(noteWithMac, list[0].notes)
+            assertEquals(noteWithMacSpec, list[0].notes)
             assertEquals(1, list[0].notes.lines().count { it.startsWith("MAC ADD") })
         }
         assertEquals(a[0].notes, b[0].notes)
