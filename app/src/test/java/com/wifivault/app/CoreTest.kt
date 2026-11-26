@@ -2385,4 +2385,66 @@ class CoreTest {
             records[0].notes
         )
     }
+
+    // ---------- Step 11: MAC detection on the real screenshots ----------
+
+    @Test
+    fun termuxMacWithAnOcrMistakeStillGivesTheRightMac() {
+        // OCR often reads a 0 as O. Only O/o, l/I/| and S/s may be corrected, at most 3 per MAC.
+        val text = "[+] Associated with 5O:D4:F7:AC:B9:EC (ESSID: Kamal (Nedasa))"
+        val records = NoteParser.parse(text, Sources.OCR)
+        assertEquals(1, records.size)
+        assertEquals("50:D4:F7:AC:B9:EC", records[0].mac)
+        assertEquals("MAC ADD: 50:D4:F7:AC:B9:EC", records[0].notes.lines()[0])
+    }
+
+    @Test
+    fun wpsAppScreenshotKeepsTheDialogMacAndIgnoresTheListBehindIt() {
+        // The dialog prints "MAC = ..."; the network list behind it shows other MACs that must not
+        // be used. "SSID" appears twice (behind and inside the dialog), and the documented rule is
+        // that a key appearing a second time starts a new record, so the name-only line is its own
+        // record; only one record carries the MAC and the other values.
+        val text = listOf(
+            "WPSApp Pro",
+            "NETWORKS  DEVICES  CHANNELS",
+            "WPS Filter",
+            "INFORMATION",
+            "SSID: ANWAR WIFI",
+            "SUCCESSFUL CONNECTION",
+            "(VULNERABLE NETWORK)",
+            "SSID = ANWAR WIFI",
+            "MAC = F0:A7:31:1C:B2:46",
+            "PIN = 82381301",
+            "KEY = 135436789a",
+            "Share  Copy  Rate",
+            "Fiver Line",
+            "C0:B1:01:D8:23:B4",
+            "MODERN FARMECY",
+            "40:ED:00:3E:87:1E"
+        ).joinToString("\n")
+
+        val records = NoteParser.parse(text, Sources.OCR)
+        assertEquals(2, records.size)
+        val full = records.first { it.mac.isNotEmpty() }
+        assertEquals("F0:A7:31:1C:B2:46", full.mac)
+        assertEquals("ANWAR WIFI", full.ssid)
+        assertEquals("82381301", full.wps)
+        assertEquals("135436789a", full.pass)
+        // The two MACs of the list behind the dialog are never picked up.
+        assertEquals(1, records.count { it.mac.isNotEmpty() })
+    }
+
+    @Test
+    fun hexDumpsAloneNeverBecomeAMac() {
+        // The first half of the Termux run (before associating) prints only hex hashes and seeds.
+        val text = listOf(
+            "[P] AuthKey: CB7F0B68D762D28926853BEDF0DFB7CF4CA1B2529EDB662857F57CC4E0605F33",
+            "[P] E-Hash1: 891536F342530B3363BFF6BD686635A7BC34AAE2C4CB3EADAA900E6E67717215D",
+            "[P] E-Hash2: 270C65ED6E9AD01ED6198C665376308C64FD5A7F9DA00DB07E75519D22F5F6E8",
+            "[*] PSK1:     9b7e040d0d6d2088d75294343bbdaa9bdb",
+            "[*] Seed N1:  0x3d4b3a6c",
+            "[*] Seed ES1: 0xa65e6d4e"
+        ).joinToString("\n")
+        assertTrue(NoteParser.parse(text, Sources.OCR).isEmpty())
+    }
 }
