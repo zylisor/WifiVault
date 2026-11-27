@@ -4,6 +4,7 @@ import com.wifivault.app.core.Fields
 import com.wifivault.app.core.NoteParser
 import com.wifivault.app.core.ScanMerge
 import com.wifivault.app.core.Sources
+import com.wifivault.app.core.WifiRecord
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -200,5 +201,83 @@ class ScanScreenshotTest {
         assertEquals("", Fields.parseMacValue("98 5B: 86"))
         assertEquals("", Fields.parseMacValue("98 : DA : C4 : 7B : 5B : 86 : 11"))
         assertEquals("", Fields.parseMacValue("10 : 30 : 45"))
+    }
+
+    /*
+     * The rest of the folder the app was tested with (688 real screenshots of Pixiewps, oneshot and
+     * WPSApp). Every text below is that engine's own output, unchanged.
+     */
+
+    private fun scanOf(text: String): WifiRecord = NoteParser.parse(text, Sources.OCR).single()
+
+    private fun ssidOf(text: String): String =
+        NoteParser.parse(text, Sources.OCR).firstOrNull()?.ssid ?: ""
+
+    @Test
+    fun aLabelWhoseColonWasReadAsABulletStillGivesItsValue() {
+        // A colon in a photograph of a screen often comes back as a bullet.
+        val text = listOf(
+            "WPS PIN: '40522135'",
+            "WPA PSK: 'Musab710'",
+            ". 'Nirob (Nedasa)'",
+            "AP SSID\u2022",
+            "Nirob (Nedasa))",
+            "( rootkali)- 1/1"
+        ).joinToString("\n")
+        val r = scanOf(text)
+        assertEquals("40522135", r.wps)
+        assertEquals("Musab710", r.pass)
+        // The name sits on the line under its label and carries the closing bracket of the wrap.
+        assertEquals("Nirob (Nedasa)", r.ssid)
+    }
+
+    @Test
+    fun aColonReadAsAFullStopOrACommaIsStillALabel() {
+        assertEquals("80982647", scanOf("WPS PIN. '80982647'").wps)
+        assertEquals("Musab710", scanOf("WPA PSK, 'Musab710'").pass)
+        assertEquals("Nirob", scanOf("AP SSID; 'Nirob'").ssid)
+    }
+
+    @Test
+    fun aNameOnTheLineAfterAnEssidLabelIsRead() {
+        val text = "Associated with OC:80:63:9C:09:BE\n(ESSID:\nShoaib)\n\u2014roots kali)- (/1"
+        val r = scanOf(text)
+        assertEquals("Shoaib", r.ssid)
+        assertEquals("0C:80:63:9C:09:BE", r.mac) // the read O of an address is a 0, not a guess
+    }
+
+    @Test
+    fun terminalChatterIsNeverAName() {
+        // A bare label followed by the next log line, a shell prompt, or a PIN: all give no name.
+        assertEquals("", ssidOf("AP SSID:\nSending EAPOL Start...\nWPS PIN: 12345670"))
+        assertEquals("", ssidOf("AP SSID\u2022\n(root@kali)-[~]\nWPS PIN: 12345670"))
+        assertEquals("", ssidOf("AP SSID:\n46707024\nWPS PIN: 12345670"))
+    }
+
+    @Test
+    fun theClosingBracketOfATerminalWrapIsDroppedAndRealOnesStay() {
+        assertEquals("Safe House", scanOf("AP SSID: 'Safe House)'").ssid)
+        assertEquals("Manik(Home Net)", scanOf("AP SSID: 'Manik(Home Net))'").ssid)
+        assertEquals("Noman(Nedasa)", scanOf("AP SSID: 'Noman(Nedasa)'").ssid)
+    }
+
+    @Test
+    fun theAddressOneshotWasStartedWithIsTheMac() {
+        // The command line stays on screen for the whole run and is often the only readable copy.
+        val text = "python3 /sdcard/nh_files/modules/oneshot.py -b AC: 15:A2:84:2E:40 -i wlan1 -K\n" +
+            "Associated with AC: (ESSID: Boss Departmental Store)"
+        val r = scanOf(text)
+        assertEquals("AC:15:A2:84:2E:40", r.mac)
+        assertEquals("Boss Departmental Store", r.ssid)
+    }
+
+    @Test
+    fun anOrdinaryNoteWithAnEssidLineStillGoesToTheNoteParser() {
+        // "ESSID: Home" is a normal note, not a scan screen: it must keep its own notes.
+        val records = NoteParser.parse("ESSID: Home\nPASS: home123", Sources.NOTE)
+        assertEquals(1, records.size)
+        assertEquals("Home", records[0].ssid)
+        assertEquals("home123", records[0].pass)
+        assertEquals("", records[0].notes)
     }
 }

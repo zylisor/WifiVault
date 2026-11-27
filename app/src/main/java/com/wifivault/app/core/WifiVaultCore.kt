@@ -325,19 +325,62 @@ data class LabelNote(
         )
 
         /**
-         * A label and its ':' or '=', anywhere in a line, with extra or missing spaces, "-" or "_"
-         * inside the name ("WPS PIN", "WPS-PIN", "WPSPIN"), in any letter case. Terminal prefixes such
-         * as [+], [*] and [-] and any other text in front of the label are simply ignored, and so is
-         * the layout of the program that printed it. OCR mix-ups (AP SS1D, WPS P1N, WPA P5K) are
-         * recognised too.
+         * A label and the punctuation that follows it, anywhere in a line, with extra or missing
+         * spaces, "-" or "_" inside the name ("WPS PIN", "WPS-PIN", "WPSPIN"), in any letter case.
+         * Terminal prefixes such as [+], [*] and [-] and any other text in front of the label are
+         * simply ignored, and so is the layout of the program that printed it. OCR mix-ups (AP SS1D,
+         * WPS P1N, WPA P5K) are recognised too.
+         *
+         * The separator is normally ':' or '=', but a photograph of a screen often turns that colon
+         * into a full stop, a comma, a semicolon or a bullet ("AP SSID•", "WPS PIN.", "WPA PSK,").
+         * All of those are read as the same label; the value behind it is still checked as strictly
+         * as before.
          */
         private val labelHere = Regex(
-            "\\b(AP[\\s_\\-]*SS[I1l|]D|WPA[\\s_\\-]*P[S5]K|WPS[\\s_\\-]*P[I1l|]N)\\s*[:=]\\s*",
+            "\\b(AP[\\s_\\-]*SS[I1l|]D|WPA[\\s_\\-]*P[S5]K|WPS[\\s_\\-]*P[I1l|]N)\\s*[:=.,;|\u2022\u00B7]\\s*",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * The name a terminal prints as "(ESSID:" next to "Associated with". It is read as the SSID
+         * too, because many scan screens never print "AP SSID:" at all. Only the scan labels above
+         * make a text a scan note, so an ordinary note written "ESSID: Home" still goes to the
+         * normal parser and keeps all of its records.
+         */
+        private val essidLabel = Regex(
+            "\\b(ESS[I1l|]D)\\s*[:=.,;|\u2022\u00B7(]\\s*",
+            RegexOption.IGNORE_CASE
+        )
+
+        /**
+         * A shell prompt read as text ("(root@kali)-[~]", "roots kaliA/J", "rootkali"). A name that
+         * merely contains "kali" ("Kali Linux") is left alone; only the prompt shape is refused.
+         */
+        private val promptJunk = Regex("(?i)(root|kali).{0,8}?(kali|[)\\]/@])")
+
+        /** Exactly eight digits is a WPS PIN, never a network name. */
+        private val pinShaped = Regex("^[0-9]{8}$")
+
+        /** Terminal chatter that sits next to a label but is never a network name. */
+        private val chatter = Regex(
+            "^\\[?[*+\\-]?\\s*]?\\s*(sending|received|scanning|associating|associated|running|" +
+                "trying|error|pixie|the first|pin saved|use previously|time taken|mode|seed|not found|" +
+                "n/a|none|wps|wpa|pin|ssid|essid)\\b",
             RegexOption.IGNORE_CASE
         )
 
         /** The [+], [*], [-] style marker a terminal puts in front of a line. */
         private val terminalMarker = Regex("^(?:\\[[^\\]]{1,6}]\\s*|[>$#]\\s*)+")
+
+        /**
+         * The access point address that oneshot / reaver / wpa_supplicant take as their argument:
+         * "-b AC:15:A2:84:2E:40" or "--bssid AC:15:A2:84:2E:40". The command line stays on screen
+         * for the whole run, so it is often the only place the address is still readable.
+         */
+        private val bssidArg = Regex(
+            "(?:^|[\\s'\"])-{1,2}(?:b|bssid)\\s+([^\\r\\n]{0,60})",
+            RegexOption.IGNORE_CASE
+        )
 
         /** A MAC written after a "MAC", "MAC ADD", "MAC ADDRESS" or "BSSID" label, and what follows. */
         private val macLabel = Regex(
@@ -372,10 +415,19 @@ data class LabelNote(
             return if (isNoValue(v)) "" else v
         }
 
-        /** The network name after "AP SSID:", kept exactly as written; "Not found" is not a name. */
+        /**
+         * The network name after "AP SSID:" or "ESSID:", kept exactly as written. "Not found" is not
+         * a name, and neither is the chatter a terminal prints on the line under a bare label
+         * ("Sending EAPOL Start...", "(root@kali)-[~]") or a name longer than the 32 characters
+         * a Wi-Fi name can have. Those give "" instead of a wrong name.
+         */
         private fun ssidText(raw: String): String {
             val v = clean(raw)
-            return if (isNoValue(v)) "" else v
+            if (isNoValue(v) || chatter.containsMatchIn(v)) return ""
+            if (v.length > 32) return ""
+            if (v.none { it.isLetterOrDigit() }) return ""
+            if (promptJunk.containsMatchIn(v) || pinShaped.matches(v)) return ""
+            return v
         }
 
         /** "AP SSID", "ap-ssid", "AP SS1D", "WPA P5K" all become APSSID / WPAPSK. */
@@ -384,12 +436,31 @@ data class LabelNote(
                 .replace('1', 'I').replace('L', 'I').replace('5', 'S')
 
         /** Drops the quotes ('09236837', "09236837"), the spaces and trailing punctuation. */
-        private fun clean(raw: String): String = raw
-            .trim()
-            .trim('"', '\'', '`', '\u201C', '\u201D', '\u2018', '\u2019')
-            .trim()
-            .trimEnd(',', ';', '|')
-            .trim()
+        private fun clean(raw: String): String = balance(
+            raw
+                .trim()
+                .trim('"', '\'', '`', '\u201C', '\u201D', '\u2018', '\u2019')
+                .trim()
+                .trimEnd(',', ';', '|')
+                .trim()
+        )
+
+        /**
+         * A terminal writes the name inside brackets ("[+] Associated with (ESSID: Kamal" on one line,
+         * " Kamal (Nedasa))" on the next), and the closing bracket is often left on its own at the end.
+         * Closing brackets that have no opening partner are dropped, so "Kamal (Nedasa))" keeps its
+         * real bracket while "Allah Meherban)" loses the leftover one. A balanced name is untouched.
+         */
+        private fun balance(raw: String): String {
+            var v = raw
+            while (v.isNotEmpty() && (v.last() == ')' || v.last() == ']')) {
+                val closer = v.last()
+                val opener = if (closer == ')') '(' else '['
+                if (v.count { it == closer } <= v.count { it == opener }) break
+                v = v.dropLast(1).trimEnd()
+            }
+            return v
+        }
 
         /**
          * The MAC, with this priority: 1. the MAC after "Associated with", 2. a MAC after a MAC /
@@ -402,6 +473,10 @@ data class LabelNote(
                 if (mac.isNotEmpty()) return mac
             }
             for (m in macLabel.findAll(text)) {
+                val mac = Fields.parseMacValue(m.groupValues[1])
+                if (mac.isNotEmpty()) return mac
+            }
+            for (m in bssidArg.findAll(text)) {
                 val mac = Fields.parseMacValue(m.groupValues[1])
                 if (mac.isNotEmpty()) return mac
             }
@@ -426,8 +501,8 @@ data class LabelNote(
             for (i in index + 1 until lines.size) {
                 val next = lines[i].trim()
                 if (next.isEmpty()) return ""
-                if (labelHere.containsMatchIn(next) || macLabel.containsMatchIn(next) ||
-                    associated.containsMatchIn(next)
+                if (labelHere.containsMatchIn(next) || essidLabel.containsMatchIn(next) ||
+                    macLabel.containsMatchIn(next) || associated.containsMatchIn(next)
                 ) return ""
                 return clean(next.replace(terminalMarker, ""))
             }
@@ -441,7 +516,8 @@ data class LabelNote(
             // still read by the normal parser and never turned into a four-line scan note.
             val found = labelHere.findAll(text).toList()
             val strong = associatedMac(text).isNotEmpty() ||
-                found.any { keyOf(it.groupValues[1]) != "WPSPIN" }
+                found.any { keyOf(it.groupValues[1]) != "WPSPIN" } ||
+                (essidLabel.containsMatchIn(text) && !noteKeyLine.containsMatchIn(text))
             if (!strong) {
                 if (found.isEmpty()) return LabelNote()
                 // Only "WPS PIN:" was found. When the text also has SSID / PASS / WPS lines, or the
@@ -457,7 +533,8 @@ data class LabelNote(
 
             val lines = text.lines()
             for ((index, line) in lines.withIndex()) {
-                val marks = labelHere.findAll(line).toList()
+                val marks = (labelHere.findAll(line).toList() + essidLabel.findAll(line).toList())
+                    .sortedBy { it.range.first }
                 for ((n, mark) in marks.withIndex()) {
                     val stop = if (n + 1 < marks.size) marks[n + 1].range.first else line.length
                     if (mark.range.last + 1 > stop) continue
@@ -467,7 +544,7 @@ data class LabelNote(
                     when (keyOf(mark.groupValues[1])) {
                         "WPSPIN" -> if (wps.isEmpty()) wps = wpsText(value)
                         "WPAPSK" -> if (psk.isEmpty()) psk = pskText(value)
-                        "APSSID" -> if (ssid.isEmpty()) ssid = ssidText(value)
+                        "APSSID", "ESSID" -> if (ssid.isEmpty()) ssid = ssidText(value)
                     }
                 }
             }
