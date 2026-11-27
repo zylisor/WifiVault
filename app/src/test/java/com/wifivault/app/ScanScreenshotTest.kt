@@ -22,8 +22,8 @@ class ScanScreenshotTest {
 
     /** The engine's output for the picture at its own size. */
     private val firstRead = listOf(
-        "7:05 a",
-        "] Trying PIN '80982647' m",
+        "7:05 a t?",
+        "] Trying PIN '80982647 'm",
         "] Scanningm",
         "] Associating with",
         "[+] Associated with (ESSID:",
@@ -40,13 +40,16 @@ class ScanScreenshotTest {
         "\$1"
     ).joinToString("\n")
 
-    /** The same picture at a larger size: the PIN value is now lost, the rest is read again. */
+    /**
+     * The same picture at twice the size, again exactly as the engine returned it: the PSK value is
+     * gone, the MAC is still missing, and the PIN label is now read with a full stop ("WPS PIN.").
+     */
     private val secondRead = listOf(
-        "] Trying PIN '80982647'\".",
+        "Trying PIN '80982647'\".",
         "[+] Associated with (ESSID:",
         "The first half of the PIN is valid",
-        "WPS PIN:",
-        "WPA PSK: '01924067473'",
+        "WPS PIN. '80982647'",
+        "WPA PSK:",
         "AP SSID: 'Allah Meherban'"
     ).joinToString("\n")
 
@@ -108,11 +111,33 @@ class ScanScreenshotTest {
     }
 
     @Test
+    fun theWholeScreenshotEndsWithThreeOfItsFourValues() {
+        // The two real reads of this one picture, joined the way the scanner joins them.
+        val one = NoteParser.parse(firstRead, Sources.OCR).single()
+        val two = NoteParser.parse(secondRead, Sources.OCR).single()
+        val result = ScanMerge.merge(one, two) ?: one
+        assertEquals("80982647", result.wps)
+        assertEquals("01924067473", result.pass)
+        assertEquals("Allah Meherban", result.ssid)
+        assertEquals("", result.mac)
+        assertEquals(
+            "MAC ADD: Not found\n" +
+                "WPS PIN: 80982647\n" +
+                "WPA PSK: 01924067473\n" +
+                "AP SSID: Allah Meherban",
+            result.notes
+        )
+    }
+
+    @Test
     fun theLargerReadKeepsThePinThatItsLabelNoLongerShows() {
-        // At the larger size the PIN label keeps no value and the "Trying PIN" line lost its digits,
-        // so that read has no PIN at all: the smaller read is what saves it.
+        // At the larger size the PIN label is read with a full stop ("WPS PIN. '80982647'"), which
+        // is not the label, and its PSK value is gone: only "Trying PIN" carries the PIN there.
         val before = NoteParser.parse(secondRead, Sources.OCR).single()
-        assertEquals("80982647", before.wps) // still there, from "Trying PIN '80982647'"
+        // The PIN still comes from the "Trying PIN '80982647'" line of that read.
+        assertEquals("80982647", before.wps)
+        // Its own "WPA PSK:" line lost the value, so this read alone has no password.
+        assertEquals("", before.pass)
 
         val withoutPin = listOf(
             "] Trying PIN",
