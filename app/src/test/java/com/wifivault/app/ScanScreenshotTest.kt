@@ -3,6 +3,7 @@ package com.wifivault.app
 import com.wifivault.app.core.Fields
 import com.wifivault.app.core.NoteParser
 import com.wifivault.app.core.ScanMerge
+import com.wifivault.app.core.ScanText
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiRecord
 import org.junit.Assert.assertEquals
@@ -269,6 +270,244 @@ class ScanScreenshotTest {
         val r = scanOf(text)
         assertEquals("AC:15:A2:84:2E:40", r.mac)
         assertEquals("Boss Departmental Store", r.ssid)
+    }
+
+    /*
+     * The three screenshots of the phone's own run. The engine there did not put the rows in their
+     * real order and broke long rows into pieces, so the reads below are given the way that engine
+     * returned them: as pieces with the box each one was found in (the picture is 1080 pixels wide).
+     */
+
+    private fun reflowOf(vararg pieces: ScanText.Fragment): String =
+        ScanText.reflow(pieces.toList())
+
+    @Test
+    fun aReadPutBackInReadingOrderGivesTheValueOfEachLabel() {
+        // Rows arrived out of order (PSK last) and the name row came back as two pieces: the value
+        // stopped after "Ca" and the rest was a separate piece to the right of it.
+        val text = reflowOf(
+            ScanText.Fragment("WPS PIN: '75886653'", 40, 900, 640, 926),
+            ScanText.Fragment("AP SSID: 'Ca", 40, 934, 258, 960),
+            ScanText.Fragment("rnival'", 258, 934, 392, 960),
+            ScanText.Fragment("WPA PSK: 'AnU@MoNi1993'", 40, 866, 730, 892)
+        )
+        assertEquals(
+            listOf("WPA PSK: 'AnU@MoNi1993'", "WPS PIN: '75886653'", "AP SSID: 'Carnival'"),
+            text.lines()
+        )
+        val r = scanOf(text)
+        assertEquals("AnU@MoNi1993", r.pass)
+        assertEquals("75886653", r.wps)
+        assertEquals("Carnival", r.ssid)
+    }
+
+    @Test
+    fun aPasswordSplitInTheMiddleOfItsDigitsStaysOnePassword() {
+        // Glyphs of one word sit flush, so the two pieces are joined without a space.
+        val text = reflowOf(
+            ScanText.Fragment("WPA PSK: '5544", 40, 900, 250, 926),
+            ScanText.Fragment("332211'", 251, 900, 384, 926),
+            ScanText.Fragment("AP SSID: 'Boss Departmental Store'", 40, 934, 700, 960)
+        )
+        assertEquals("WPA PSK: '5544332211'", text.lines()[0])
+        val r = scanOf(text)
+        assertEquals("5544332211", r.pass)
+        assertEquals("Boss Departmental Store", r.ssid)
+    }
+
+    @Test
+    fun aRealSpaceBetweenTwoPiecesOfARowIsKept() {
+        val text = reflowOf(
+            ScanText.Fragment("AP SSID: 'Boss", 40, 900, 200, 926),
+            ScanText.Fragment("Departmental Store'", 216, 900, 462, 926)
+        )
+        assertEquals("AP SSID: 'Boss Departmental Store'", text.lines()[0])
+        assertEquals("Boss Departmental Store", scanOf(text).ssid)
+    }
+
+    @Test
+    fun terminalChatterIsNeverAPassword() {
+        // The read that put the log line under the bare PSK label saves no password at all.
+        val text = listOf(
+            "AP SSID: 'Carnival Internet>Anamul'",
+            "WPS PIN: '75886653'",
+            "WPA PSK:",
+            "[* Received WPS Message M7"
+        ).joinToString("\n")
+        val r = scanOf(text)
+        assertEquals("", r.pass)
+        assertTrue(r.notes.contains("WPA PSK: Not found"))
+        assertEquals("Carnival Internet>Anamul", r.ssid)
+    }
+
+    @Test
+    fun theOtherReadCompletesAValueThatWasCutShort() {
+        val cut = scanOf(
+            "Associated with AC:15:A2:84:2E:40\nWPS PIN: '74870905'\n" +
+                "WPA PSK: '5544332211'\nAP SSID: 'Ca"
+        )
+        val whole = scanOf("WPS PIN: '74870905'\nWPA PSK: '5544332211'\nAP SSID: 'Carnival'")
+        val merged = ScanMerge.merge(cut, whole)!!
+        assertEquals("Carnival", merged.ssid)
+        assertEquals("5544332211", merged.pass)
+        assertEquals("AC:15:A2:84:2E:40", merged.mac)
+    }
+
+    @Test
+    fun aDifferentValueFromTheOtherReadNeverReplacesTheFirst() {
+        val a = scanOf("WPS PIN: '11112222'\nWPA PSK: 'aaaa4444'\nAP SSID: 'Home'")
+        val b = scanOf("WPS PIN: '11112222'\nWPA PSK: 'bbbb5555'\nAP SSID: 'Office'")
+        val merged = ScanMerge.merge(a, b) ?: a
+        assertEquals("Home", merged.ssid)
+        assertEquals("aaaa4444", merged.pass)
+    }
+
+    @Test
+    fun punctuationLeftOverFromTheColonIsNotPartOfTheValue() {
+        // Real reads of these screenshots: the colon came back as "." and a bullet, so the value
+        // behind the label started with them ("WPA PSK.• 'jahara5678'", "AP SSID•. 'Mahabub'")
+        // and the leftover punctuation was saved with the password and the name.
+        val r = scanOf(
+            "Associated with (ESSID: Jahara2 (Global IT))\n" +
+                "WPA PSK.• 'jahara5678'\n" +
+                "AP SSID: 'Jahara2 (Global IT) '"
+        )
+        assertEquals("jahara5678", r.pass)
+        assertEquals("Jahara2 (Global IT)", r.ssid)
+
+        val second = scanOf(
+            "Associated with (ESSID: Mahabub)\nWPA PSK: '01783863345'\nAP SSID\u2022. 'Mahabub'"
+        )
+        assertEquals("01783863345", second.pass)
+        assertEquals("Mahabub", second.ssid)
+    }
+
+    @Test
+    fun theKeyRowOfTheTerminalIsNeverThenameOrThePassword() {
+        // Under a bare "AP SSID:" the next line of these screenshots is the app's key row.
+        val text = "Associated with 98:25:4A:F1\nWPA PSK: ' 4321 5678 '\nAP SSID:\nESC HOME END PGUP"
+        val r = scanOf(text)
+        assertEquals("", r.ssid)
+        // The password of that screen is one number that the read split with spaces.
+        assertEquals("43215678", r.pass)
+
+        assertEquals("", scanOf("WPA PSK: '90807060'\nAP SSID:\nESC / \u2014 HOME \u2191 END PGUP").ssid)
+    }
+
+    @Test
+    fun aNameWithOneKeyRowWordIsStillAName() {
+        assertEquals("Home Net", scanOf("AP SSID: 'Home Net'").ssid)
+        assertEquals("correct horse battery staple", scanOf("WPA PSK: 'correct horse battery staple'").pass)
+    }
+
+    @Test
+    fun theApSsidLineWinsOverTheEssidOfTheScanLine() {
+        // The Termux screenshot: the wrapped ESSID next to "Associated with" came out as "rnival"
+        // (its first two letters sat at the end of the line above), while the program's own
+        // "AP SSID:" line is complete. The explicit label must win, whatever order they arrive in.
+        val essidFirst = listOf(
+            "[+] Associated with (ESSID:",
+            "rnival)",
+            "[*] Received WPS Message M7",
+            "[+] WPS PIN: '36006175'",
+            "[+] WPA PSK: 'mdsabuj4141',",
+            "[+] AP SSID : 'Carnival'"
+        ).joinToString("\n")
+        val r = scanOf(essidFirst)
+        assertEquals("Carnival", r.ssid)
+        assertEquals("mdsabuj4141", r.pass)
+        assertEquals("36006175", r.wps)
+
+        val essidLast = listOf(
+            "[+] AP SSID: 'Carnival'",
+            "[+] WPA PSK: 'mdsabuj4141'",
+            "[+] Associated with (ESSID:",
+            "rnival)"
+        ).joinToString("\n")
+        assertEquals("Carnival", scanOf(essidLast).ssid)
+    }
+
+    @Test
+    fun theEssidIsStillTheNameWhenThereIsNoApSsidLine() {
+        assertEquals("Shoaib", scanOf("Associated with OC:80:63:9C:09:BE\n(ESSID:\nShoaib)").ssid)
+        assertEquals("Kamal (Nedasa)", scanOf("Associated with D8:DA:C4:CF:57:22 (ESSID: Kamal (Nedasa))").ssid)
+    }
+
+    @Test
+    fun aFragmentOfTheLogIsNeverSavedAsThePassword() {
+        // The first screenshot of the phone's run: the PSK row lost its value in that read and the
+        // log line under the bare label was taken instead. The third one put punctuation between
+        // single letters where the password sits. Neither is a password, so both are refused.
+        val chatterLine = listOf(
+            "AP SSID: 'Carnival Internet>Anamul'",
+            "WPS PIN: '75886653'",
+            "WPA PSK:",
+            "[* Received WPS Message M7"
+        ).joinToString("\n")
+        assertEquals("", scanOf(chatterLine).pass)
+
+        val punctuationRow = listOf(
+            "AP SSID: 'Boss Departmental Store'",
+            "WPS PIN: '74870905'",
+            "WPA PSK: '.il.l(73)'"
+        ).joinToString("\n")
+        assertEquals("", scanOf(punctuationRow).pass)
+        // The other values of the same picture are untouched.
+        assertEquals("Boss Departmental Store", scanOf(punctuationRow).ssid)
+        assertEquals("74870905", scanOf(punctuationRow).wps)
+    }
+
+    @Test
+    fun theBiggerLookGivesThePasswordTheFirstReadCouldNotRead() {
+        // The PIN confirmed by reaver was there in every read, but the password row only came out
+        // whole in the bigger one, so that is where the password comes from.
+        val first = scanOf(
+            "[+] Associated with \n[+] WPS PIN: '74870905'\n[+] WPA PSK: '.il.l(73)'\n" +
+                "[+] AP SSID: 'Boss Departmental Store'"
+        )
+        assertEquals("", first.pass)
+        assertTrue(ScanMerge.needsAnotherLook(first))
+
+        val second = scanOf("WPS PIN: '74870905'\nWPA PSK: '5544332211'\nAP SSID: 'Boss Departmental Store'")
+        val merged = ScanMerge.merge(first, second)!!
+        assertEquals("5544332211", merged.pass)
+        assertEquals("74870905", merged.wps)
+        assertEquals("Boss Departmental Store", merged.ssid)
+    }
+
+    @Test
+    fun aNameCutToTwoLettersIsReadAgain() {
+        // The second screenshot: every value looks complete, but the name stopped after two letters.
+        val cut = scanOf(
+            "Associated with 40:AE:30:B0:BD:E0\nWPS PIN: '36006175'\n" +
+                "WPA PSK: 'mdsabuj4141'\nAP SSID: 'Ca"
+        )
+        assertEquals("Ca", cut.ssid)
+        assertFalse(ScanMerge.isIncomplete(cut))
+        assertTrue(ScanMerge.needsAnotherLook(cut))
+
+        val whole = scanOf("WPS PIN: '36006175'\nWPA PSK: 'mdsabuj4141'\nAP SSID: 'Carnival'")
+        val merged = ScanMerge.merge(cut, whole)!!
+        assertEquals("Carnival", merged.ssid)
+        assertEquals("mdsabuj4141", merged.pass)
+        assertEquals("40:AE:30:B0:BD:E0", merged.mac)
+        assertEquals(
+            "MAC ADD: 40:AE:30:B0:BD:E0\n" +
+                "WPS PIN: 36006175\n" +
+                "WPA PSK: mdsabuj4141\n" +
+                "AP SSID: Carnival",
+            merged.notes
+        )
+    }
+
+    @Test
+    fun aCompleteScanNoteIsNotLookedAtTwice() {
+        val whole = scanOf(
+            "Associated with 40:AE:30:B0:BD:E0\nWPS PIN: '36006175'\n" +
+                "WPA PSK: 'mdsabuj4141'\nAP SSID: 'Carnival'"
+        )
+        assertFalse(ScanMerge.isIncomplete(whole))
+        assertFalse(ScanMerge.needsAnotherLook(whole))
     }
 
     @Test

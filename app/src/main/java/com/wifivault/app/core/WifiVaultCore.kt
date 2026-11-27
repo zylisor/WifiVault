@@ -337,7 +337,7 @@ data class LabelNote(
          * as before.
          */
         private val labelHere = Regex(
-            "\\b(AP[\\s_\\-]*SS[I1l|]D|WPA[\\s_\\-]*P[S5]K|WPS[\\s_\\-]*P[I1l|]N)\\s*[:=.,;|\u2022\u00B7]\\s*",
+            "\\b(AP[\\s_\\-]*SS[I1l|]D|WPA[\\s_\\-]*P[S5]K|WPS[\\s_\\-]*P[I1l|]N)\\s*[:=.,;|\u2022\u00B7]+\\s*",
             RegexOption.IGNORE_CASE
         )
 
@@ -371,6 +371,15 @@ data class LabelNote(
 
         /** The [+], [*], [-] style marker a terminal puts in front of a line. */
         private val terminalMarker = Regex("^(?:\\[[^\\]]{1,6}]\\s*|[>$#]\\s*)+")
+
+        /**
+         * The on-screen key row of a terminal app (ESC / TAB / CTRL / ALT / HOME / END / PGUP / PGDN),
+         * which sits right under the output and is picked up as "the next line" of a bare label.
+         * A name may hold one of those words ("Home Net"), so two of them are needed to refuse it.
+         */
+        private val keyBar = Regex("\\b(?:esc|tab|ctrl|alt|home|end|pgup|pgdn)\\b", RegexOption.IGNORE_CASE)
+
+        private fun isKeyBar(v: String): Boolean = keyBar.findAll(v).count() >= 2
 
         /**
          * The access point address that oneshot / reaver / wpa_supplicant take as their argument:
@@ -409,10 +418,31 @@ data class LabelNote(
         /** A PIN only counts when it really is eight digits (see Fields.parseWpsValue). */
         private fun wpsText(raw: String): String = Fields.parseWpsValue(clean(raw))
 
-        /** The password after "WPA PSK:", kept exactly as written; "Not found" is not a password. */
+        /**
+         * The password after "WPA PSK:", kept exactly as written. "Not found" is not a password,
+         * and neither is the terminal chatter that ends up under a bare label ("[* Received WPS
+         * Message M7", "(root@kali)-[~]"): a wrong password is worse than a missing one. A WPA
+         * passphrase is 8 to 63 characters, so anything shorter or longer is not a value.
+         *
+         * A read of a log line or a hex dump that lands under the label is made mostly of
+         * punctuation around single letters (".il.l(73)"), never of words: such a value is
+         * refused too. A real password always has more text than punctuation around it.
+         */
         private fun pskText(raw: String): String {
             val v = clean(raw)
-            return if (isNoValue(v)) "" else v
+            if (isNoValue(v) || chatter.containsMatchIn(v) || promptJunk.containsMatchIn(v)) return ""
+            if (isKeyBar(v)) return ""
+            // A number of digits the read split with spaces ("4321 5678", "01 81 7304027") is one
+            // password written on one line; a phrase with spaces ("correct horse battery staple")
+            // keeps them.
+            val value =
+                if (v.any { it == ' ' } && v.all { it == ' ' || it in '0'..'9' }) v.filter { it != ' ' } else v
+            if (value.length < 8 || value.length > 63) return ""
+            val text = value.count { it.isLetterOrDigit() }
+            val punctuation = value.count { !it.isLetterOrDigit() && !it.isWhitespace() }
+            if (text == 0) return ""
+            if (punctuation >= 2 && punctuation * 2 >= text) return ""
+            return value
         }
 
         /**
@@ -423,7 +453,7 @@ data class LabelNote(
          */
         private fun ssidText(raw: String): String {
             val v = clean(raw)
-            if (isNoValue(v) || chatter.containsMatchIn(v)) return ""
+            if (isNoValue(v) || chatter.containsMatchIn(v) || isKeyBar(v)) return ""
             if (v.length > 32) return ""
             if (v.none { it.isLetterOrDigit() }) return ""
             if (promptJunk.containsMatchIn(v) || pinShaped.matches(v)) return ""
@@ -529,7 +559,12 @@ data class LabelNote(
             val mac = macOf(text)
             var wps = ""
             var psk = ""
+            // The explicit "AP SSID:" line is the name. The "(ESSID:" printed next to "Associated
+            // with" is only a stand-in for the screens that never print "AP SSID:", so it is kept
+            // apart and used only when no "AP SSID:" line gave a name - whatever order the two
+            // labels came back in.
             var ssid = ""
+            var essid = ""
 
             val lines = text.lines()
             for ((index, line) in lines.withIndex()) {
@@ -544,15 +579,100 @@ data class LabelNote(
                     when (keyOf(mark.groupValues[1])) {
                         "WPSPIN" -> if (wps.isEmpty()) wps = wpsText(value)
                         "WPAPSK" -> if (psk.isEmpty()) psk = pskText(value)
-                        "APSSID", "ESSID" -> if (ssid.isEmpty()) ssid = ssidText(value)
+                        "APSSID" -> if (ssid.isEmpty()) ssid = ssidText(value)
+                        "ESSID" -> if (essid.isEmpty()) essid = ssidText(value)
                     }
                 }
             }
+            if (ssid.isEmpty()) ssid = essid
             // A terminal often prints the PIN once more as "Trying PIN '20560584'...". It is used
             // only when no "WPS PIN:" label gave a valid PIN.
             if (wps.isEmpty()) eightDigitPin.find(text)?.let { wps = it.groupValues[1] }
             return LabelNote(mac = mac, wpsPin = wps, psk = psk, ssid = ssid)
         }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Putting one read back in reading order                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One read of a picture, put back in reading order from where every piece of text sits.
+ *
+ * The OCR engine groups text into blocks and lines of its own choosing, and on a dense terminal
+ * screenshot that grouping is often wrong: the values under the labels can come back in another
+ * order, and one row can arrive as two pieces ("AP SSID: 'Ca" and "rnival'" side by side). Reading
+ * the engine's text in its own order therefore gives a cut or shifted value. Here the pieces are
+ * placed by their position instead: same row when their boxes overlap vertically, left to right
+ * inside the row, rows from top to bottom. Nothing is added and nothing is repaired - the fragments
+ * are only reordered, and joined with a space when the gap between them is wide enough to be a real
+ * space in the text.
+ */
+object ScanText {
+
+    /** One piece of recognized text and the box it was found in (pixel coordinates). */
+    data class Fragment(
+        val text: String,
+        val left: Int,
+        val top: Int,
+        val right: Int,
+        val bottom: Int
+    ) {
+        val height: Int get() = maxOf(1, bottom - top)
+    }
+
+    /**
+     * A gap wider than this share of the row's height is a space in the text; anything narrower is
+     * the middle of a word (or of a number), so the two pieces stay together. Monospace glyphs sit
+     * flush against each other, while a real space is a visible gap of about a quarter of the height.
+     */
+    private const val SPACE_SHARE = 0.15
+
+    /** The fragments as text: one line per row, top to bottom, each row left to right. */
+    fun reflow(fragments: List<Fragment>): String {
+        val pieces = fragments.filter { it.text.isNotBlank() }
+            .sortedWith(compareBy({ it.top }, { it.left }))
+        if (pieces.isEmpty()) return ""
+
+        val rows = ArrayList<MutableList<Fragment>>()
+        val tops = ArrayList<Int>()
+        val bottoms = ArrayList<Int>()
+        for (f in pieces) {
+            var placed = false
+            for (i in rows.indices) {
+                val overlap = minOf(bottoms[i], f.bottom) - maxOf(tops[i], f.top)
+                // The same row when the two boxes overlap by at least half of the shorter one.
+                if (overlap * 2 >= minOf(bottoms[i] - tops[i], f.height)) {
+                    rows[i].add(f)
+                    tops[i] = minOf(tops[i], f.top)
+                    bottoms[i] = maxOf(bottoms[i], f.bottom)
+                    placed = true
+                    break
+                }
+            }
+            if (!placed) {
+                rows.add(mutableListOf(f))
+                tops.add(f.top)
+                bottoms.add(f.bottom)
+            }
+        }
+
+        val out = ArrayList<String>(rows.size)
+        for (i in rows.indices.sortedBy { tops[it] }) {
+            val height = maxOf(1, bottoms[i] - tops[i])
+            val row = StringBuilder()
+            var previousRight = Int.MIN_VALUE
+            for (f in rows[i].sortedBy { it.left }) {
+                val text = f.text.trim()
+                if (text.isEmpty()) continue
+                if (row.isNotEmpty() && f.left - previousRight > height * SPACE_SHARE) row.append(' ')
+                row.append(text)
+                previousRight = f.right
+            }
+            if (row.isNotEmpty()) out.add(row.toString())
+        }
+        return out.joinToString("\n")
     }
 }
 
@@ -574,14 +694,36 @@ object ScanMerge {
             (r.ssid.isBlank() || r.pass.isBlank() || r.wps.isBlank() || r.mac.isBlank())
 
     /**
+     * True when this scan note is worth reading a second time: a value is missing, or the name is
+     * so short that the read almost certainly cut it ("Ca" for "Carnival"). Only the four-line scan
+     * notes are ever looked at twice; ordinary notes, QR records and manual entries are read once.
+     */
+    fun needsAnotherLook(r: WifiRecord): Boolean = isIncomplete(r) || (
+        NoteSync.hasLabelLines(r.notes) && r.ssid.length in 1..2)
+
+    /**
+     * The value for one field. A blank side is filled from the other one. When both reads have a
+     * text, the longer one wins if the shorter one is exactly its beginning: one read cutting a
+     * value short ("Ca" for "Carnival") is completed by the read that saw all of it. Two values
+     * that are not the same text in that way are never combined or corrected: the first read keeps
+     * its own value.
+     */
+    private fun pick(first: String, second: String): String {
+        if (first.isBlank()) return second
+        if (second.isBlank()) return first
+        if (second.length > first.length && second.startsWith(first)) return second
+        return first
+    }
+
+    /**
      * [first] with every blank value filled from [second], its four note lines rewritten to match,
      * or null when nothing was gained (so the caller can keep the record it already has).
      */
     fun merge(first: WifiRecord, second: WifiRecord): WifiRecord? {
         if (!NoteSync.hasLabelLines(first.notes)) return null
         if (!NoteSync.hasLabelLines(second.notes)) return null
-        val ssid = first.ssid.ifBlank { second.ssid }
-        val pass = first.pass.ifBlank { second.pass }
+        val ssid = pick(first.ssid, second.ssid)
+        val pass = pick(first.pass, second.pass)
         val wps = first.wps.ifBlank { second.wps }
         val mac = first.mac.ifBlank { second.mac }
         if (ssid == first.ssid && pass == first.pass && wps == first.wps && mac == first.mac) {

@@ -18,6 +18,7 @@ import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.wifivault.app.core.NoteParser
 import com.wifivault.app.core.ScanMerge
+import com.wifivault.app.core.ScanText
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiQr
 import com.wifivault.app.core.WifiRecord
@@ -131,10 +132,11 @@ class ImageReader(private val context: Context) {
 
             var records = NoteParser.parse(readText(image), Sources.OCR)
             val first = records.singleOrNull()
-            if (records.isEmpty() || (first != null && ScanMerge.isIncomplete(first))) {
+            if (records.isEmpty() || (first != null && ScanMerge.needsAnotherLook(first))) {
                 // Dense terminal output on a dark screenshot often reads badly the first time: a line
-                // can lose its value or its MAC altogether. Look once more at a bigger, brighter copy
-                // and add the two reads together, so a value the first read missed is still saved.
+                // can lose its value, its MAC altogether, or keep only the first letters of a name.
+                // Look once more at a bigger, brighter copy and add the two reads together, so a
+                // value the first read missed or cut short is still saved whole.
                 val retry = retryCopy(bitmap)
                 if (retry != null) {
                     try {
@@ -166,8 +168,30 @@ class ImageReader(private val context: Context) {
         return listOf(ScanMerge.merge(a, b) ?: a)
     }
 
-    private suspend fun readText(image: InputImage): String =
-        withContext(Dispatchers.Default) { textRecognizer().process(image).await().text }
+    /**
+     * The text of one read, put back in reading order from where every line was found (see
+     * [ScanText]). The engine's own order is kept only for a line that came back without a position.
+     */
+    private suspend fun readText(image: InputImage): String {
+        val text = withContext(Dispatchers.Default) { textRecognizer().process(image).await() }
+        val fragments = ArrayList<ScanText.Fragment>()
+        val unplaced = ArrayList<String>()
+        for (block in text.textBlocks) {
+            for (line in block.lines) {
+                val box = line.boundingBox
+                if (box == null) {
+                    unplaced.add(line.text)
+                } else {
+                    fragments.add(
+                        ScanText.Fragment(line.text, box.left, box.top, box.right, box.bottom)
+                    )
+                }
+            }
+        }
+        val reflowed = ScanText.reflow(fragments)
+        if (unplaced.isEmpty()) return reflowed
+        return (reflowed + "\n" + unplaced.joinToString("\n")).trim()
+    }
 
     /**
      * A second copy of a picture for a second OCR try: bigger when the picture is small (thin,
