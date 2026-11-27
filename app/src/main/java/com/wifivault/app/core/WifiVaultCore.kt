@@ -79,9 +79,10 @@ object Fields {
      * MACs written right after a label such as "MAC:", "BSSID:" or "Associated with". They must start
      * at the beginning of the value. Here spaces and no separator at all are allowed as well.
      */
-    // One or two separator characters between the pairs, so an OCR read of "50: D4: F7: ..."
-    // (a space after each colon) is still the same twelve hex digits.
-    private val valueGrouped = Regex("^[0-9A-Za-z|]{2}(?:[ :;.\\-]{1,2}[0-9A-Za-z|]{2}){5}")
+    // One to three separator characters between the pairs, so an OCR read of "50: D4: F7: ..."
+    // (a space after each colon) or "50 : D4 : F7 : ..." (a space on both sides) is still the same
+    // twelve hex digits. Only the grouping is loose: the value must still be exactly six pairs.
+    private val valueGrouped = Regex("^[0-9A-Za-z|]{2}(?:[ :;.\\-]{1,3}[0-9A-Za-z|]{2}){5}")
     private val valueCisco = Regex("^[0-9A-Za-z|]{4}\\.[0-9A-Za-z|]{4}\\.[0-9A-Za-z|]{4}")
     private val valuePlain = Regex("^[0-9A-Za-z|]{12}")
 
@@ -187,8 +188,9 @@ object Fields {
         if (c.isLetterOrDigit() || c == '|') return false
         if (c in ":;.-" && end + 1 < v.length && (v[end + 1].isLetterOrDigit() || v[end + 1] == '|')) return false
         if (usedSpace && c == ' ') {
-            // A seventh group after a space means there are more than 12 hex digits.
-            val rest = v.substring(end + 1)
+            // A seventh group after a space means there are more than 12 hex digits. The group may
+            // also be written after the space with its own separator ("... : 86 : 11").
+            val rest = v.substring(end + 1).trimStart(' ', ':', ';', '.', '-')
             if (rest.length >= 2 && isHex(rest[0]) && isHex(rest[1]) &&
                 (rest.length == 2 || !rest[2].isLetterOrDigit())
             ) return false
@@ -474,6 +476,47 @@ data class LabelNote(
             if (wps.isEmpty()) eightDigitPin.find(text)?.let { wps = it.groupValues[1] }
             return LabelNote(mac = mac, wpsPin = wps, psk = psk, ssid = ssid)
         }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* A second look at the same picture                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Small terminal text reads differently at another size, so one screenshot is read more than once
+ * and the reads are added together: a value the first read missed is taken from the second one.
+ * A value that was already read is never replaced, and only the four-line scan note is joined, so
+ * ordinary notes, QR records and manual entries are left exactly as they are.
+ */
+object ScanMerge {
+
+    /** True when this record is the four-line scan note and one of its four values is missing. */
+    fun isIncomplete(r: WifiRecord): Boolean =
+        NoteSync.hasLabelLines(r.notes) &&
+            (r.ssid.isBlank() || r.pass.isBlank() || r.wps.isBlank() || r.mac.isBlank())
+
+    /**
+     * [first] with every blank value filled from [second], its four note lines rewritten to match,
+     * or null when nothing was gained (so the caller can keep the record it already has).
+     */
+    fun merge(first: WifiRecord, second: WifiRecord): WifiRecord? {
+        if (!NoteSync.hasLabelLines(first.notes)) return null
+        if (!NoteSync.hasLabelLines(second.notes)) return null
+        val ssid = first.ssid.ifBlank { second.ssid }
+        val pass = first.pass.ifBlank { second.pass }
+        val wps = first.wps.ifBlank { second.wps }
+        val mac = first.mac.ifBlank { second.mac }
+        if (ssid == first.ssid && pass == first.pass && wps == first.wps && mac == first.mac) {
+            return null
+        }
+        return first.copy(
+            ssid = ssid,
+            pass = pass,
+            wps = wps,
+            mac = mac,
+            notes = NoteSync.apply(first.notes, ssid, pass, wps, mac)
+        )
     }
 }
 

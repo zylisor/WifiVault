@@ -17,6 +17,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.wifivault.app.core.NoteParser
+import com.wifivault.app.core.ScanMerge
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiQr
 import com.wifivault.app.core.WifiRecord
@@ -129,9 +130,11 @@ class ImageReader(private val context: Context) {
             if (fromQr.isNotEmpty()) return ImageResult(fromQr)
 
             var records = NoteParser.parse(readText(image), Sources.OCR)
-            if (records.isEmpty()) {
-                // Dense terminal output on a dark screenshot often reads badly the first time.
-                // Look once more at a bigger, brighter copy before calling the picture empty.
+            val first = records.singleOrNull()
+            if (records.isEmpty() || (first != null && ScanMerge.isIncomplete(first))) {
+                // Dense terminal output on a dark screenshot often reads badly the first time: a line
+                // can lose its value or its MAC altogether. Look once more at a bigger, brighter copy
+                // and add the two reads together, so a value the first read missed is still saved.
                 val retry = retryCopy(bitmap)
                 if (retry != null) {
                     try {
@@ -139,7 +142,7 @@ class ImageReader(private val context: Context) {
                             readText(InputImage.fromBitmap(retry, decoded.rotation)),
                             Sources.OCR
                         )
-                        if (again.isNotEmpty()) records = again
+                        records = combine(records, again)
                     } finally {
                         retry.recycle()
                     }
@@ -149,6 +152,18 @@ class ImageReader(private val context: Context) {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    /**
+     * The records of two reads of the same picture: the second read only ever fills a blank value of
+     * the first one (see [ScanMerge]). Anything else keeps the first read untouched.
+     */
+    private fun combine(first: List<WifiRecord>, second: List<WifiRecord>): List<WifiRecord> {
+        if (first.isEmpty()) return second
+        if (second.isEmpty()) return first
+        val a = first.singleOrNull() ?: return first
+        val b = second.singleOrNull() ?: return first
+        return listOf(ScanMerge.merge(a, b) ?: a)
     }
 
     private suspend fun readText(image: InputImage): String =
