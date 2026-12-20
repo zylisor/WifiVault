@@ -125,8 +125,7 @@ class ImageReader(private val context: Context) {
     /** Text records of a decoded image: OCR, with the second look at a bigger or brighter copy. */
     private suspend fun readOcr(image: InputImage, bitmap: Bitmap, rotation: Int): List<WifiRecord> {
         var records = NoteParser.parse(readText(image), Sources.OCR)
-        val first = records.singleOrNull()
-        if (records.isEmpty() || (first != null && ScanMerge.needsAnotherLook(first))) {
+        if (needsAnotherLook(records)) {
             // Dense terminal output on a dark screenshot often reads badly the first time: a line
             // can lose its value, its MAC altogether, or keep only the first letters of a name.
             // Look once more at a bigger, brighter copy and add the two reads together, so a
@@ -138,7 +137,7 @@ class ImageReader(private val context: Context) {
                         readText(InputImage.fromBitmap(retry, rotation)),
                         Sources.OCR
                     )
-                    records = combine(records, again)
+                    records = ScanMerge.mergeLists(records, again)
                 } finally {
                     retry.recycle()
                 }
@@ -146,6 +145,17 @@ class ImageReader(private val context: Context) {
         }
         return records
     }
+
+    /**
+     * True when a second look can still add something: nothing was found, or a block came back
+     * with its name or password missing (a block of a list read badly, a scan note with a value
+     * missing), or a name is so short that the read almost certainly cut it.
+     */
+    private fun needsAnotherLook(records: List<WifiRecord>): Boolean =
+        records.isEmpty() || records.any {
+            ScanMerge.needsAnotherLook(it) || it.ssid.isBlank() || it.pass.isBlank() ||
+                it.ssid.trim().length in 1..2
+        }
 
     /**
      * One picture picked with "Select photo": the raw text of every QR code in it; when there is
@@ -181,15 +191,11 @@ class ImageReader(private val context: Context) {
 
     /**
      * The records of two reads of the same picture: the second read only ever fills a blank value of
-     * the first one (see [ScanMerge]). Anything else keeps the first read untouched.
+     * the first one, or completes a name it cut short (see [ScanMerge.merge] and
+     * [ScanMerge.mergeLists]). Anything else keeps the first read untouched.
      */
-    private fun combine(first: List<WifiRecord>, second: List<WifiRecord>): List<WifiRecord> {
-        if (first.isEmpty()) return second
-        if (second.isEmpty()) return first
-        val a = first.singleOrNull() ?: return first
-        val b = second.singleOrNull() ?: return first
-        return listOf(ScanMerge.merge(a, b) ?: a)
-    }
+    private fun combine(first: List<WifiRecord>, second: List<WifiRecord>): List<WifiRecord> =
+        ScanMerge.mergeLists(first, second)
 
     /**
      * The text of one read, put back in reading order from where every line was found (see

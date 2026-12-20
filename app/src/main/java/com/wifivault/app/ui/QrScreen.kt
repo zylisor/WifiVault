@@ -92,6 +92,8 @@ fun QrScreen(vm: MainViewModel) {
     var single by remember { mutableStateOf<Found?>(null) }
     // Wi-Fi details read from a Termux / scan screenshot picked with "Select photo".
     var ocrSingle by remember { mutableStateOf<WifiRecord?>(null) }
+    // The same, when one picture holds several networks (a Notes list of Wi-Fi blocks).
+    var ocrMany by remember { mutableStateOf<List<WifiRecord>>(emptyList()) }
     val batchList = remember { mutableStateListOf<Found>() }
     var status by remember { mutableStateOf("") }
     var cameraError by remember { mutableStateOf("") }
@@ -124,13 +126,20 @@ fun QrScreen(vm: MainViewModel) {
                         if (values.size > 1) batch = true
                         single = null
                         ocrSingle = null
+                        ocrMany = emptyList()
                         for (v in values) currentHandler(v, true)
                     } else {
-                        val record = photo.records.firstOrNull { !it.isEmpty }
-                        if (record != null) {
+                        val records = photo.records.filter { !it.isEmpty }
+                        if (records.size == 1) {
                             status = ""
                             single = null
-                            ocrSingle = record
+                            ocrMany = emptyList()
+                            ocrSingle = records[0]
+                        } else if (records.size > 1) {
+                            status = ""
+                            single = null
+                            ocrSingle = null
+                            ocrMany = records
                         } else {
                             status = "No QR code or Wi-Fi details were found in that picture."
                         }
@@ -252,6 +261,12 @@ fun QrScreen(vm: MainViewModel) {
             OcrCard(vm = vm, record = ocr, onDone = { ocrSingle = null })
         }
 
+        // One picture with several Wi-Fi blocks: every block is listed and saved together.
+        val many = ocrMany
+        if (many.isNotEmpty()) {
+            OcrListCard(vm = vm, records = many, onDone = { ocrMany = emptyList() })
+        }
+
         // Batch mode list.
         if (batch) {
             BatchPanel(vm = vm, list = batchList)
@@ -302,6 +317,56 @@ private fun OcrCard(vm: MainViewModel, record: WifiRecord, onDone: () -> Unit) {
         hidden = false,
         onDone = onDone
     )
+}
+
+/**
+ * The details when one picture holds several networks (for example a Notes list with one block
+ * for each Wi-Fi). Every network is listed with the same lines as the single card and all of them
+ * are saved together with Save All.
+ */
+@Composable
+private fun OcrListCard(vm: MainViewModel, records: List<WifiRecord>, onDone: () -> Unit) {
+    val context = LocalContext.current
+    val pressed = remember(records) { BooleanArray(1) }
+    var savedMessage by remember(records) { mutableStateOf<String?>(null) }
+    Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(
+            modifier = Modifier
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Wi-Fi networks found: ${records.size}", style = MaterialTheme.typography.titleMedium)
+            for ((index, record) in records.withIndex()) {
+                val type = if (record.pass.isBlank()) "Unknown" else "WPA"
+                Text("${index + 1}.", style = MaterialTheme.typography.titleSmall)
+                for (line in WifiDetails.lines(record.ssid, type, record.pass, record.wps, record.mac)) {
+                    Text(line)
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    enabled = savedMessage == null,
+                    onClick = {
+                        if (!pressed[0]) {
+                            pressed[0] = true
+                            val counts = vm.addIncoming(records)
+                            val message = Feedback.counts(counts.first, counts.second)
+                            savedMessage = message
+                            showToast(context, message)
+                        }
+                    }
+                ) { Text(if (savedMessage == null) "Save All" else "Saved") }
+                TextButton(onClick = onDone) { Text("Scan again") }
+            }
+            savedMessage?.let { Text(it) }
+        }
+    }
 }
 
 /**

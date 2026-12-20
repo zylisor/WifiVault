@@ -519,4 +519,107 @@ class ScanScreenshotTest {
         assertEquals("home123", records[0].pass)
         assertEquals("", records[0].notes)
     }
+
+    /** The "WIFI HACKED" Notes screenshot with four Wi-Fi blocks, as OCR reads it. */
+    private val notesListFour = listOf(
+        "11:49 AM",
+        "Notes",
+        "WIFI HACKED",
+        "",
+        "Wifi Name :Allahmeherban (Nedasa)",
+        "Wifi Mac --:98:DA:C4:7B:58:86",
+        "Wifi Wps--:80982647",
+        "Now pass: 01924067473",
+        "",
+        "Wifi Name :Orionpharma",
+        "Wifi Mac --:50:D4:F7:AC:89: EC",
+        "Wifi Wps--:20560584",
+        "Now pass: abdullah",
+        "",
+        "Wifi Name :Nirob (Nedasa)",
+        "Wifi Mac --:50:04:F7:E5:92:68",
+        "Wifi Wps--:40522135",
+        "Now pass: Musab710",
+        "",
+        "Wifi Name :Nafisa Rayyan",
+        "Wifi Mac --:A0:36:BC:9D:26:C4",
+        "Wifi Wps--:35830627",
+        "Now pass: j01912215492*"
+    ).joinToString("\n")
+
+    @Test
+    fun aNotesListWithFourBlocksSavesFourRecords() {
+        val records = NoteParser.parse(notesListFour, Sources.OCR)
+        assertEquals(4, records.size)
+
+        assertEquals("Allahmeherban (Nedasa)", records[0].ssid)
+        assertEquals("98:DA:C4:7B:58:86", records[0].mac)
+        assertEquals("80982647", records[0].wps)
+        assertEquals("01924067473", records[0].pass)
+
+        assertEquals("Orionpharma", records[1].ssid)
+        assertEquals("50:D4:F7:AC:89:EC", records[1].mac)
+        assertEquals("20560584", records[1].wps)
+        assertEquals("abdullah", records[1].pass)
+
+        assertEquals("Nirob (Nedasa)", records[2].ssid)
+        assertEquals("50:04:F7:E5:92:68", records[2].mac)
+        assertEquals("40522135", records[2].wps)
+        assertEquals("Musab710", records[2].pass)
+
+        assertEquals("Nafisa Rayyan", records[3].ssid)
+        assertEquals("A0:36:BC:9D:26:C4", records[3].mac)
+        assertEquals("35830627", records[3].wps)
+        assertEquals("j01912215492*", records[3].pass)
+
+        for (r in records) assertEquals(Sources.OCR, r.source)
+        // Every block is its own network, so none of them merges into another one.
+        val list = ArrayList<WifiRecord>()
+        assertEquals(4, com.wifivault.app.core.VaultLogic.importInto(list, records, true, true).added)
+    }
+
+    @Test
+    fun aDashOrNoColonBetweenLabelAndValueIsStillRead() {
+        val text = "Wifi Name - : Home Net\nWifi Mac --AA:BB:CC:DD:EE:FF\n" +
+            "Wifi Wps - : 1234 5678\nNow password = home1234"
+        val r = NoteParser.parse(text, Sources.OCR)
+        assertEquals(1, r.size)
+        assertEquals("Home Net", r[0].ssid)
+        assertEquals("AA:BB:CC:DD:EE:FF", r[0].mac)
+        assertEquals("12345678", r[0].wps)
+        assertEquals("home1234", r[0].pass)
+    }
+
+    @Test
+    fun aSecondReadFillsBlanksAndAddsABlockTheFirstReadMissed() {
+        val first = NoteParser.parse(
+            "Wifi Name :Orionpharma\nWifi Mac --:50:D4:F7:AC:89:EC\nWifi Wps--:20560584\nNow pass: abdullah\n\n" +
+                "Wifi Name :Nirob (Nedasa)\nWifi Mac --:50:04:F7:E5:92:68\nWifi Wps--:40522135\n\n" +
+                "Wifi Name :Nafisa Rayyan\nWifi Mac --:A0:36:BC:9D:26:C4\nWifi Wps--:35830627\nNow pass: j01912215492*",
+            Sources.OCR
+        )
+        assertEquals(3, first.size)
+        assertEquals("", first[1].pass)
+        val second = NoteParser.parse(
+            "Wifi Name :Allahmeherban (Nedasa)\nWifi Mac --:98:DA:C4:7B:58:86\nWifi Wps--:80982647\nNow pass: 01924067473\n\n" +
+                "Wifi Name :Orionpharma\nWifi Mac --:50:D4:F7:AC:89:EC\nWifi Wps--:20560584\nNow pass: abdullah\n\n" +
+                "Wifi Name :Nirob (Nedasa)\nWifi Mac --:50:04:F7:E5:92:68\nWifi Wps--:40522135\nNow pass: Musab710\n\n" +
+                "Wifi Name :Nafisa Rayyan\nWifi Mac --:A0:36:BC:9D:26:C4\nWifi Wps--:35830627\nNow pass: j01912215492*",
+            Sources.OCR
+        )
+        val merged = ScanMerge.mergeLists(first, second)
+        assertEquals(4, merged.size)
+        // The order of the first read is kept, and its blank password is filled from the second.
+        assertEquals("Orionpharma", merged[0].ssid)
+        assertEquals("abdullah", merged[0].pass)
+        assertEquals("Nirob (Nedasa)", merged[1].ssid)
+        assertEquals("Musab710", merged[1].pass)
+        assertEquals("Nafisa Rayyan", merged[2].ssid)
+        assertEquals("j01912215492*", merged[2].pass)
+        // The block only the second read found is added at the end.
+        assertEquals("Allahmeherban (Nedasa)", merged[3].ssid)
+        assertEquals("01924067473", merged[3].pass)
+        // Reading the same blocks twice never gives more records than the picture holds.
+        assertEquals(4, ScanMerge.mergeLists(merged, second).size)
+    }
 }

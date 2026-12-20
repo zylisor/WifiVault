@@ -716,6 +716,59 @@ object ScanMerge {
     }
 
     /**
+     * Two reads of one picture that holds several networks (a list of Wi-Fi blocks, one under the
+     * other). A block is matched with the block of the second read that has the same MAC, or the
+     * same network name when no MAC is there; when both reads hold the same number of blocks and
+     * nothing matched, the blocks at the same place are matched. Only a blank value of a block is
+     * filled from its partner, and a name one read cut short is completed by the longer one; a
+     * value already read is never replaced. A block only the second read found is added at the
+     * end. The order of the first read is kept.
+     */
+    fun mergeLists(first: List<WifiRecord>, second: List<WifiRecord>): List<WifiRecord> {
+        if (first.isEmpty()) return second
+        if (second.isEmpty()) return first
+        val used = BooleanArray(second.size)
+        val sameCount = first.size == second.size
+        val out = ArrayList<WifiRecord>(first.size + second.size)
+        for ((i, a) in first.withIndex()) {
+            var j = -1
+            val mac = Fields.normalizeMac(a.mac)
+            if (mac.isNotEmpty()) {
+                j = second.indices.firstOrNull {
+                    !used[it] && Fields.normalizeMac(second[it].mac) == mac
+                } ?: -1
+            }
+            if (j < 0 && a.ssid.isNotBlank()) {
+                j = second.indices.firstOrNull {
+                    !used[it] && second[it].ssid.isNotBlank() &&
+                        second[it].ssid.trim().equals(a.ssid.trim(), ignoreCase = true)
+                } ?: -1
+            }
+            if (j < 0 && sameCount && !used[i]) j = i
+            if (j < 0) {
+                out.add(a)
+            } else {
+                used[j] = true
+                out.add(mergedBlock(a, second[j]))
+            }
+        }
+        for (j in second.indices) if (!used[j]) out.add(second[j])
+        return out
+    }
+
+    /** [first] with its blank values filled from [second]; a four-line scan note goes through [merge]. */
+    private fun mergedBlock(first: WifiRecord, second: WifiRecord): WifiRecord {
+        if (NoteSync.hasLabelLines(first.notes)) return merge(first, second) ?: first
+        if (NoteSync.hasLabelLines(second.notes)) return first
+        val ssid = pick(first.ssid, second.ssid)
+        val pass = pick(first.pass, second.pass)
+        val wps = first.wps.ifBlank { second.wps }
+        val mac = first.mac.ifBlank { second.mac }
+        if (ssid == first.ssid && pass == first.pass && wps == first.wps && mac == first.mac) return first
+        return first.copy(ssid = ssid, pass = pass, wps = wps, mac = mac)
+    }
+
+    /**
      * [first] with every blank value filled from [second], its four note lines rewritten to match,
      * or null when nothing was gained (so the caller can keep the record it already has).
      */
@@ -748,14 +801,21 @@ object NoteParser {
 
     // "MAC ADD" is the app's own label in the four-line notes, so the note parser must read it
     // too: pasting only "MAC ADD: ..." (or a shortened four-line block) keeps its MAC.
+    // The labels other apps and screenshots use are read as well: "Wifi Name:", "Wifi Mac --:",
+    // "Wifi Wps--:", "Now pass:" (a space, a dash or two dashes often sits between the label and
+    // its colon in a photographed screen, and the colon itself may come back as ";" or "=").
     private val keyLine = Regex(
-        "^\\s*(ssid|essid|password|pass|psk|key|wps[\\s_\\-]*pin|wps|pin|mac(?:[\\s_\\-]*(?:addr(?:ess)?|add))?|bssid)\\s*[:=]\\s*(.*)$",
+        "^\\s*(?:(?:wifi|network|now|new)\\s+)?" +
+            "(ssid|essid|name|password|pass|psk|key|wps[\\s_\\-]*pin|wps|pin|" +
+            "mac(?:[\\s_\\-]*(?:addr(?:ess)?|add))?|bssid)" +
+            "(?:\\s*[\\-\\u2013\\u2014_.\\u2022\\u00b7=]*\\s*[:;=]|\\s*[\\-\\u2013\\u2014]{2,})" +
+            "\\s*(.*)$",
         RegexOption.IGNORE_CASE
     )
 
     private fun kindOf(key: String): Kind {
         return when {
-            key == "ssid" || key == "essid" -> Kind.SSID
+            key == "ssid" || key == "essid" || key == "name" -> Kind.SSID
             key.startsWith("wps") || key == "pin" -> Kind.WPS
             key.startsWith("mac") || key == "bssid" -> Kind.MAC
             else -> Kind.PASS
@@ -764,7 +824,9 @@ object NoteParser {
 
     /**
      * Reads the note format (also used for OCR text).
-     * A new record starts at a blank line, or when a key appears a second time.
+     * A new record starts at a blank line, or when a key appears a second time, so a picture or a
+     * paste that holds several Wi-Fi blocks (a Notes list under a title, for example) gives one
+     * record for each block.
      * If the text has no labels at all but contains MAC addresses, each MAC becomes a record.
      */
     fun parse(input: String, source: String, timestamp: Long = System.currentTimeMillis()): List<WifiRecord> {
