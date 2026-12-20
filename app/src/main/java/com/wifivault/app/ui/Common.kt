@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +48,19 @@ fun showToast(context: Context, message: String) {
 fun copyText(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText("Wi-Fi Vault", text))
+}
+
+/** Sends [text] to another app (Telegram, WhatsApp, notes...) through Android's share sheet. */
+fun shareText(context: Context, title: String, text: String) {
+    try {
+        val send = Intent(Intent.ACTION_SEND)
+        send.type = "text/plain"
+        send.putExtra(Intent.EXTRA_SUBJECT, title)
+        send.putExtra(Intent.EXTRA_TEXT, text)
+        context.startActivity(Intent.createChooser(send, title))
+    } catch (e: Exception) {
+        showToast(context, "Could not share.")
+    }
 }
 
 fun readClipboard(context: Context): String {

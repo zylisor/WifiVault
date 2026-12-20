@@ -29,6 +29,9 @@ import java.io.IOException
 
 data class ImageResult(val records: List<WifiRecord>)
 
+/** One picture picked with "Select photo": its raw QR values, or the Wi-Fi records read from its text. */
+data class PhotoResult(val qrValues: List<String>, val records: List<WifiRecord>)
+
 /** A picture ready for ML Kit: the bitmap, and the quarter turns its EXIF tag asks for. */
 private data class Decoded(val bitmap: android.graphics.Bitmap, val rotation: Int)
 
@@ -98,18 +101,65 @@ class ImageReader(private val context: Context) {
         return Decoded(bitmap, exifRotation(uri))
     }
 
-    /** Raw text of every QR code found in the image (used by the gallery button). */
-    suspend fun readQrValues(uri: Uri): List<String> {
+    /** Raw text of every QR code in a decoded image. */
+    private suspend fun qrValues(image: InputImage): List<String> {
+        val values = ArrayList<String>()
+        for (b in barcodeScanner.process(image).await()) {
+            val raw = b.rawValue
+            if (raw != null) values.add(raw)
+        }
+        return values
+    }
+
+    /** Wi-Fi QR records in a decoded image (a QR code that is not Wi-Fi is skipped). */
+    private suspend fun wifiQrRecords(image: InputImage): List<WifiRecord> {
+        val fromQr = ArrayList<WifiRecord>()
+        for (b in barcodeScanner.process(image).await()) {
+            val raw = b.rawValue ?: continue
+            val wifi = WifiQr.parse(raw) ?: continue
+            fromQr.add(wifi.toRecord(Sources.IMAGE_QR))
+        }
+        return fromQr
+    }
+
+    /** Text records of a decoded image: OCR, with the second look at a bigger or brighter copy. */
+    private suspend fun readOcr(image: InputImage, bitmap: Bitmap, rotation: Int): List<WifiRecord> {
+        var records = NoteParser.parse(readText(image), Sources.OCR)
+        val first = records.singleOrNull()
+        if (records.isEmpty() || (first != null && ScanMerge.needsAnotherLook(first))) {
+            // Dense terminal output on a dark screenshot often reads badly the first time: a line
+            // can lose its value, its MAC altogether, or keep only the first letters of a name.
+            // Look once more at a bigger, brighter copy and add the two reads together, so a
+            // value the first read missed or cut short is still saved whole.
+            val retry = retryCopy(bitmap)
+            if (retry != null) {
+                try {
+                    val again = NoteParser.parse(
+                        readText(InputImage.fromBitmap(retry, rotation)),
+                        Sources.OCR
+                    )
+                    records = combine(records, again)
+                } finally {
+                    retry.recycle()
+                }
+            }
+        }
+        return records
+    }
+
+    /**
+     * One picture picked with "Select photo": the raw text of every QR code in it; when there is
+     * no QR code, the Wi-Fi records read from its text (a Termux / scan screenshot). The picture
+     * is decoded once, and the OCR runs only when no QR code was found.
+     */
+    suspend fun readPhoto(uri: Uri): PhotoResult {
         val decoded = withContext(Dispatchers.IO) { decode(uri) }
         val bitmap = decoded.bitmap
         try {
             val image = InputImage.fromBitmap(bitmap, decoded.rotation)
-            val values = ArrayList<String>()
-            for (b in barcodeScanner.process(image).await()) {
-                val raw = b.rawValue
-                if (raw != null) values.add(raw)
-            }
-            return values
+            val values = qrValues(image)
+            if (values.isNotEmpty()) return PhotoResult(values, emptyList())
+            return PhotoResult(emptyList(), readOcr(image, bitmap, decoded.rotation))
         } finally {
             bitmap.recycle()
         }
@@ -121,36 +171,9 @@ class ImageReader(private val context: Context) {
         val bitmap = decoded.bitmap
         try {
             val image = InputImage.fromBitmap(bitmap, decoded.rotation)
-
-            val fromQr = ArrayList<WifiRecord>()
-            for (b in barcodeScanner.process(image).await()) {
-                val raw = b.rawValue ?: continue
-                val wifi = WifiQr.parse(raw) ?: continue
-                fromQr.add(wifi.toRecord(Sources.IMAGE_QR))
-            }
+            val fromQr = wifiQrRecords(image)
             if (fromQr.isNotEmpty()) return ImageResult(fromQr)
-
-            var records = NoteParser.parse(readText(image), Sources.OCR)
-            val first = records.singleOrNull()
-            if (records.isEmpty() || (first != null && ScanMerge.needsAnotherLook(first))) {
-                // Dense terminal output on a dark screenshot often reads badly the first time: a line
-                // can lose its value, its MAC altogether, or keep only the first letters of a name.
-                // Look once more at a bigger, brighter copy and add the two reads together, so a
-                // value the first read missed or cut short is still saved whole.
-                val retry = retryCopy(bitmap)
-                if (retry != null) {
-                    try {
-                        val again = NoteParser.parse(
-                            readText(InputImage.fromBitmap(retry, decoded.rotation)),
-                            Sources.OCR
-                        )
-                        records = combine(records, again)
-                    } finally {
-                        retry.recycle()
-                    }
-                }
-            }
-            return ImageResult(records)
+            return ImageResult(readOcr(image, bitmap, decoded.rotation))
         } finally {
             bitmap.recycle()
         }

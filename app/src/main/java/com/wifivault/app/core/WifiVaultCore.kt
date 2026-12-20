@@ -1044,6 +1044,21 @@ data class WifiQr(
 ) {
     fun toRecord(source: String): WifiRecord = WifiRecord(ssid = ssid, pass = pass, source = source)
 
+    /** Short name of the security type, for the result card: WPA, WPA2, WPA3, WEP, Enhanced Open or Open. */
+    fun typeLabel(): String {
+        val s = security.trim().lowercase()
+        return when {
+            s == "nopass" || s == "open" -> "Open"
+            s == "owe" -> "Enhanced Open"
+            s == "wep" -> "WEP"
+            s == "sae" || s == "wpa3" -> "WPA3"
+            s == "wpa2" -> "WPA2"
+            s == "wpa" -> "WPA"
+            s.isEmpty() -> if (pass.isBlank()) "Open" else "WPA/WPA2"
+            else -> security.trim().uppercase()
+        }
+    }
+
     companion object {
         /** Returns null when the text is not a Wi-Fi QR code. */
         fun parse(text: String): WifiQr? {
@@ -1117,6 +1132,98 @@ data class WifiQr(
             return sb.toString()
         }
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* Connecting the phone to the network in a Wi-Fi QR code             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What Android needs to add the network from a Wi-Fi QR code. The kind is one of
+ * [WifiConnect.OPEN], [WifiConnect.OWE], [WifiConnect.WPA2] or [WifiConnect.WPA3]. Hidden means the
+ * network does not broadcast its name.
+ */
+data class WifiConnectPlan(val ssid: String, val pass: String, val kind: String, val hidden: Boolean)
+
+/** The result of [WifiConnect.plan]: a plan to use, or a message that says why there is none. */
+data class WifiConnectDecision(val plan: WifiConnectPlan?, val message: String) {
+    val ok: Boolean get() = plan != null
+}
+
+/**
+ * Turns a parsed Wi-Fi QR code into the details the phone needs to connect. Nothing here connects
+ * by itself: the UI hands the plan to Android's own "add network" dialog. A password is never
+ * guessed: when the QR cannot be used, a message says why.
+ */
+object WifiConnect {
+    const val OPEN = "open"
+    const val OWE = "owe"
+    const val WPA2 = "wpa2"
+    const val WPA3 = "wpa3"
+
+    private const val NO_NAME_MESSAGE = "No network name was found. Add it in Wi-Fi settings."
+    private const val LONG_NAME_MESSAGE =
+        "This network name is too long for Android. Add it in Wi-Fi settings."
+    private const val WEP_MESSAGE =
+        "This QR code uses WEP. Android cannot add a WEP network from an app. Use Wi-Fi settings."
+    private const val ENTERPRISE_MESSAGE =
+        "This QR code is for an enterprise network. Add it in Wi-Fi settings."
+    private const val NO_PASS_MESSAGE =
+        "This network has no password. Add it in Wi-Fi settings."
+    private const val PASS_LENGTH_MESSAGE =
+        "A Wi-Fi password needs 8 to 63 characters. Add the network in Wi-Fi settings."
+    private const val RAW_KEY_MESSAGE =
+        "This password is a raw 64-character key. Android cannot add it from an app. Use Wi-Fi settings."
+
+    fun plan(qr: WifiQr): WifiConnectDecision {
+        val ssid = qr.ssid
+        if (ssid.isBlank()) return WifiConnectDecision(null, NO_NAME_MESSAGE)
+        if (ssid.toByteArray(Charsets.UTF_8).size > 32) {
+            return WifiConnectDecision(null, LONG_NAME_MESSAGE)
+        }
+        val security = qr.security.trim().lowercase()
+        if (security == "nopass") {
+            return WifiConnectDecision(WifiConnectPlan(ssid, "", OPEN, qr.hidden), "")
+        }
+        if (security == "owe") {
+            return WifiConnectDecision(WifiConnectPlan(ssid, "", OWE, qr.hidden), "")
+        }
+        if (security == "wep") return WifiConnectDecision(null, WEP_MESSAGE)
+        if (security.contains("eap")) return WifiConnectDecision(null, ENTERPRISE_MESSAGE)
+
+        val pass = qr.pass
+        // No T: field and no password: an open network. No T: field with a password: WPA/WPA2.
+        if (pass.isEmpty()) {
+            if (security.isEmpty()) {
+                return WifiConnectDecision(WifiConnectPlan(ssid, "", OPEN, qr.hidden), "")
+            }
+            return WifiConnectDecision(null, NO_PASS_MESSAGE)
+        }
+        if (pass.length < 8) return WifiConnectDecision(null, PASS_LENGTH_MESSAGE)
+        if (pass.length > 63) {
+            val hex = pass.length == 64 && pass.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+            return WifiConnectDecision(null, if (hex) RAW_KEY_MESSAGE else PASS_LENGTH_MESSAGE)
+        }
+        val wpa3 = security == "sae" || security == "wpa3"
+        val kind = if (wpa3) WPA3 else WPA2
+        return WifiConnectDecision(WifiConnectPlan(ssid, pass, kind, qr.hidden), "")
+    }
+}
+
+/** The lines the result card shows, copies and shares for one network. */
+object WifiDetails {
+    fun lines(ssid: String, type: String, pass: String, wps: String = "", mac: String = ""): List<String> {
+        val out = ArrayList<String>()
+        out.add("Network Name: " + if (ssid.isBlank()) "(not found)" else ssid)
+        out.add("Type: $type")
+        out.add("Password: " + if (pass.isBlank()) "(none)" else pass)
+        if (wps.isNotBlank()) out.add("WPS PIN: $wps")
+        if (mac.isNotBlank()) out.add("MAC: $mac")
+        return out
+    }
+
+    fun text(ssid: String, type: String, pass: String, wps: String = "", mac: String = "") =
+        lines(ssid, type, pass, wps, mac).joinToString("\n")
 }
 
 /* ------------------------------------------------------------------ */

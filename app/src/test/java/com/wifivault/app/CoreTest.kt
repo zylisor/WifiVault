@@ -10,6 +10,9 @@ import com.wifivault.app.core.SaveResult
 import com.wifivault.app.core.SavedSort
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.VaultLogic
+import com.wifivault.app.core.WifiConnect
+import com.wifivault.app.core.WifiDetails
+import com.wifivault.app.core.WifiConnectPlan
 import com.wifivault.app.core.WifiQr
 import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.core.resolveRestoreIndex
@@ -2483,5 +2486,126 @@ class CoreTest {
         assertEquals(1, records.size)
         assertEquals("F0:A7:31:1C:B2:46", records[0].mac)
         assertEquals("12345678", records[0].wps)
+    }
+
+    // ---------- connecting the phone to a Wi-Fi QR code ----------
+
+    @Test
+    fun qrConnect_plainWpa2IsReady() {
+        val d = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA;S:HomeNet;P:12345678;;")!!)
+        assertTrue(d.ok)
+        assertEquals("", d.message)
+        assertEquals(WifiConnectPlan("HomeNet", "12345678", WifiConnect.WPA2, false), d.plan)
+    }
+
+    @Test
+    fun qrConnect_wpa3AndSaeUseWpa3Passphrase() {
+        val sae = WifiConnect.plan(WifiQr.parse("WIFI:T:SAE;S:HomeNet;P:12345678;;")!!)
+        assertEquals(WifiConnect.WPA3, sae.plan?.kind)
+        val wpa3 = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA3;S:HomeNet;P:12345678;;")!!)
+        assertEquals(WifiConnect.WPA3, wpa3.plan?.kind)
+    }
+
+    @Test
+    fun qrConnect_openNetworkHasNoPassword() {
+        val d = WifiConnect.plan(WifiQr.parse("WIFI:T:nopass;S:Cafe;P:ignored;;")!!)
+        assertEquals(WifiConnectPlan("Cafe", "", WifiConnect.OPEN, false), d.plan)
+    }
+
+    @Test
+    fun qrConnect_missingTypeUsesThePasswordItHas() {
+        val open = WifiConnect.plan(WifiQr.parse("WIFI:S:Lobby;;")!!)
+        assertEquals(WifiConnectPlan("Lobby", "", WifiConnect.OPEN, false), open.plan)
+        val keyed = WifiConnect.plan(WifiQr.parse("WIFI:S:Lobby;P:12345678;;")!!)
+        assertEquals(WifiConnect.WPA2, keyed.plan?.kind)
+    }
+
+    @Test
+    fun qrConnect_hiddenAndEnhancedOpenAreKept() {
+        val hidden = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA;S:Secret;P:12345678;H:true;;")!!)
+        assertEquals(WifiConnectPlan("Secret", "12345678", WifiConnect.WPA2, true), hidden.plan)
+        val owe = WifiConnect.plan(WifiQr.parse("WIFI:T:OWE;S:OpenButSafe;;")!!)
+        assertEquals(WifiConnectPlan("OpenButSafe", "", WifiConnect.OWE, false), owe.plan)
+    }
+
+    @Test
+    fun qrConnect_wepAndEnterpriseAreRefusedWithAReason() {
+        val wep = WifiConnect.plan(WifiQr.parse("WIFI:T:WEP;S:Old;P:12345;;")!!)
+        assertFalse(wep.ok)
+        assertNull(wep.plan)
+        assertTrue(wep.message.contains("WEP"))
+        val eap = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA2-EAP;S:Office;P:whatever1;;")!!)
+        assertFalse(eap.ok)
+        assertTrue(eap.message.contains("enterprise"))
+    }
+
+    @Test
+    fun qrConnect_badPasswordIsRefusedNeverGuessed() {
+        val short = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA;S:HomeNet;P:1234567;;")!!)
+        assertFalse(short.ok)
+        assertTrue(short.message.contains("8 to 63"))
+        val rawKey = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA;S:HomeNet;P:" + "ab12".repeat(16) + ";;")!!)
+        assertFalse(rawKey.ok)
+        assertTrue(rawKey.message.contains("64-character"))
+        val long = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA;S:HomeNet;P:" + "x".repeat(64) + ";;")!!)
+        assertFalse(long.ok)
+        assertTrue(long.message.contains("8 to 63"))
+        val empty = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA;S:HomeNet;;")!!)
+        assertFalse(empty.ok)
+        assertTrue(empty.message.contains("no password"))
+    }
+
+    @Test
+    fun qrConnect_longNameIsRefused() {
+        val d = WifiConnect.plan(WifiQr.parse("WIFI:T:WPA;S:" + "n".repeat(33) + ";P:12345678;;")!!)
+        assertFalse(d.ok)
+        assertTrue(d.message.contains("too long"))
+    }
+
+    // ---------- result card details and type label ----------
+
+    @Test
+    fun qrTypeLabelsAreShortAndReadable() {
+        assertEquals("WPA", WifiQr.parse("WIFI:T:WPA;S:A;P:12345678;;")!!.typeLabel())
+        assertEquals("WPA2", WifiQr.parse("WIFI:T:WPA2;S:A;P:12345678;;")!!.typeLabel())
+        assertEquals("WPA3", WifiQr.parse("WIFI:T:SAE;S:A;P:12345678;;")!!.typeLabel())
+        assertEquals("WPA3", WifiQr.parse("WIFI:T:WPA3;S:A;P:12345678;;")!!.typeLabel())
+        assertEquals("WEP", WifiQr.parse("WIFI:T:WEP;S:A;P:12345;;")!!.typeLabel())
+        assertEquals("Open", WifiQr.parse("WIFI:T:nopass;S:A;;")!!.typeLabel())
+        assertEquals("Open", WifiQr.parse("WIFI:S:A;;")!!.typeLabel())
+        assertEquals("WPA/WPA2", WifiQr.parse("WIFI:S:A;P:12345678;;")!!.typeLabel())
+        assertEquals("Enhanced Open", WifiQr.parse("WIFI:T:OWE;S:A;;")!!.typeLabel())
+        assertEquals("WPA2-EAP", WifiQr.parse("WIFI:T:WPA2-EAP;S:A;P:whatever1;;")!!.typeLabel())
+    }
+
+    @Test
+    fun wifiDetailsLinesShowNameTypePasswordAndOnlyTheExtraFieldsItHas() {
+        assertEquals(
+            listOf("Network Name: Net lagbo?", "Type: WPA", "Password: 123454321"),
+            WifiDetails.lines("Net lagbo?", "WPA", "123454321")
+        )
+        assertEquals(
+            listOf(
+                "Network Name: Kamal", "Type: WPA", "Password: 12345678",
+                "WPS PIN: 09236837", "MAC: AA:BB:CC:DD:EE:FF"
+            ),
+            WifiDetails.lines("Kamal", "WPA", "12345678", "09236837", "AA:BB:CC:DD:EE:FF")
+        )
+        assertEquals("Network Name: Cafe\nType: Open\nPassword: (none)", WifiDetails.text("Cafe", "Open", ""))
+        // A Termux / scan screenshot can have no name or no password: the card never shows a blank.
+        assertEquals(
+            listOf("Network Name: (not found)", "Type: Unknown", "Password: (none)", "MAC: AA:BB:CC:DD:EE:FF"),
+            WifiDetails.lines("", "Unknown", "", "", "AA:BB:CC:DD:EE:FF")
+        )
+    }
+
+    @Test
+    fun qrConnect_aScreenshotWithoutNameOrPasswordIsRefusedWithAReason() {
+        val noName = WifiConnect.plan(WifiQr("", "12345678", "WPA", false))
+        assertFalse(noName.ok)
+        assertTrue(noName.message.contains("No network name"))
+        val noPass = WifiConnect.plan(WifiQr("Kamal", "", "WPA", false))
+        assertFalse(noPass.ok)
+        assertTrue(noPass.message.contains("no password"))
     }
 }

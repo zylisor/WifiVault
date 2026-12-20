@@ -1,6 +1,7 @@
 package com.wifivault.app.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.pm.PackageManager
 import android.view.ScaleGestureDetector
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -51,16 +52,19 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.core.Feedback
 import com.wifivault.app.core.Sources
+import com.wifivault.app.core.WifiDetails
 import com.wifivault.app.core.WifiQr
+import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.scan.ImageReader
 import com.wifivault.app.scan.QrAnalyzer
+import com.wifivault.app.scan.WifiConnector
 import kotlinx.coroutines.launch
 import java.util.concurrent.Executors
 
 /** One QR code the camera (or a picture) found. */
 private data class Found(val raw: String, val fromImage: Boolean)
 
-/** 7.2  QR Scanner: automatic detection, torch, pinch-to-zoom, gallery, batch mode. */
+/** 7.2  QR Scanner: automatic detection, torch, pinch-to-zoom, select-photo result actions, batch mode. */
 @Composable
 fun QrScreen(vm: MainViewModel) {
     val context = LocalContext.current
@@ -86,6 +90,8 @@ fun QrScreen(vm: MainViewModel) {
     var torchOn by remember { mutableStateOf(false) }
     var batch by remember { mutableStateOf(false) }
     var single by remember { mutableStateOf<Found?>(null) }
+    // Wi-Fi details read from a Termux / scan screenshot picked with "Select photo".
+    var ocrSingle by remember { mutableStateOf<WifiRecord?>(null) }
     val batchList = remember { mutableStateListOf<Found>() }
     var status by remember { mutableStateOf("") }
     var cameraError by remember { mutableStateOf("") }
@@ -107,16 +113,27 @@ fun QrScreen(vm: MainViewModel) {
             scope.launch {
                 val reader = ImageReader(context)
                 try {
-                    val values = reader.readQrValues(uri).distinct()
-                    if (values.isEmpty()) {
-                        status = "No QR code was found in that picture."
-                    } else {
+                    // One decode and one QR look-up per picture; the text (a Termux / scan
+                    // screenshot) is read only when the picture holds no QR code.
+                    val photo = reader.readPhoto(uri)
+                    val values = photo.qrValues.distinct()
+                    if (values.isNotEmpty()) {
                         status = ""
                         // Several codes in one picture are listed like Batch mode (and can be saved
                         // together). A picture chosen on purpose replaces a result already showing.
                         if (values.size > 1) batch = true
                         single = null
+                        ocrSingle = null
                         for (v in values) currentHandler(v, true)
+                    } else {
+                        val record = photo.records.firstOrNull { !it.isEmpty }
+                        if (record != null) {
+                            status = ""
+                            single = null
+                            ocrSingle = record
+                        } else {
+                            status = "No QR code or Wi-Fi details were found in that picture."
+                        }
                     }
                 } catch (e: Exception) {
                     status = "Could not read that picture."
@@ -139,6 +156,23 @@ fun QrScreen(vm: MainViewModel) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         Header("QR Scanner") { vm.goBack() }
+
+        // Top of the scan section: pick a WiFi QR code picture and connect to it.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                onClick = { galleryLauncher.launch(arrayOf("image/*")) }
+            ) { Text("Select photo") }
+            Text(
+                "Pick a Wi-Fi QR code picture or a Termux screenshot. The app shows the details, then Connect, Copy Password, Share or Copy.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
 
         if (!hasCameraHardware) {
             Text(
@@ -188,7 +222,6 @@ fun QrScreen(vm: MainViewModel) {
                     Text(if (torchOn) "Torch: ON" else "Torch: OFF")
                 }
             }
-            OutlinedButton(onClick = { galleryLauncher.launch(arrayOf("image/*")) }) { Text("Gallery") }
             Text("Batch")
             Switch(
                 checked = batch,
@@ -213,6 +246,12 @@ fun QrScreen(vm: MainViewModel) {
             ResultCard(vm = vm, found = result, onDone = { single = null })
         }
 
+        // Wi-Fi details of a Termux / scan screenshot picked with "Select photo".
+        val ocr = ocrSingle
+        if (ocr != null) {
+            OcrCard(vm = vm, record = ocr, onDone = { ocrSingle = null })
+        }
+
         // Batch mode list.
         if (batch) {
             BatchPanel(vm = vm, list = batchList)
@@ -224,48 +263,156 @@ fun QrScreen(vm: MainViewModel) {
 private fun ResultCard(vm: MainViewModel, found: Found, onDone: () -> Unit) {
     val context = LocalContext.current
     val wifi = WifiQr.parse(found.raw)
-    // Set the moment Save is pressed, so a second tap can never add the record again. The card
-    // stays on screen with the real result, so the camera cannot re-open it for the same code.
-    val pressed = remember(found) { BooleanArray(1) }
-    var savedMessage by remember(found) { mutableStateOf<String?>(null) }
+    if (wifi != null) {
+        val source = if (found.fromImage) Sources.IMAGE_QR else Sources.QR
+        // One record per found code, kept across recompositions so Save is pressed only once.
+        val record = remember(found) { wifi.toRecord(source) }
+        WifiCard(vm = vm, record = record, qr = wifi, type = wifi.typeLabel(), hidden = wifi.hidden, onDone = onDone)
+        return
+    }
     Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            if (wifi != null) {
-                Text("Wi-Fi network found", style = MaterialTheme.typography.titleMedium)
-                Text("SSID: ${wifi.ssid}")
-                Text(if (wifi.pass.isBlank()) "Open network (no password)" else "PASS: ${wifi.pass}")
-                if (wifi.hidden) Text("Hidden network")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        enabled = savedMessage == null,
-                        onClick = {
-                            if (!pressed[0]) {
-                                pressed[0] = true
-                                val source = if (found.fromImage) Sources.IMAGE_QR else Sources.QR
-                                val counts = vm.addIncoming(listOf(wifi.toRecord(source)))
-                                val message = Feedback.single(counts.first, counts.second)
-                                savedMessage = message
-                                showToast(context, message)
+            Text("This is not a Wi-Fi QR code", style = MaterialTheme.typography.titleMedium)
+            Text(found.raw)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = {
+                    copyText(context, found.raw)
+                    showToast(context, "Copied.")
+                }) { Text("Copy") }
+                TextButton(onClick = onDone) { Text("Scan again") }
+            }
+        }
+    }
+}
+
+/** A Wi-Fi record read from a Termux / scan screenshot (the picture had no QR code). */
+@Composable
+private fun OcrCard(vm: MainViewModel, record: WifiRecord, onDone: () -> Unit) {
+    // The screenshot reader never tells the security type. A password means WPA; with no password
+    // the type stays Unknown and Connect is refused with a message, never added as an open network.
+    val qr = WifiQr(record.ssid, record.pass, "WPA", false)
+    WifiCard(
+        vm = vm,
+        record = record,
+        qr = qr,
+        type = if (record.pass.isBlank()) "Unknown" else "WPA",
+        hidden = false,
+        onDone = onDone
+    )
+}
+
+/**
+ * The details card: network name, type, password (and PIN / MAC when known), then Connect, Copy
+ * Password, Share, Copy, Save and Scan again. Connect opens Android's own "Connect to network?"
+ * dialog, so the phone joins the network after one tap on Connect.
+ */
+@Composable
+private fun WifiCard(
+    vm: MainViewModel,
+    record: WifiRecord,
+    qr: WifiQr,
+    type: String,
+    hidden: Boolean,
+    onDone: () -> Unit
+) {
+    val context = LocalContext.current
+    // Set the moment Save is pressed, so a second tap can never add the record again. The card
+    // stays on screen with the real result, so the camera cannot re-open it for the same code.
+    val pressed = remember(record) { BooleanArray(1) }
+    var savedMessage by remember(record) { mutableStateOf<String?>(null) }
+    val lines = WifiDetails.lines(record.ssid, type, record.pass, record.wps, record.mac)
+    val details = lines.joinToString("\n")
+
+    // Android shows its own "Connect to network?" dialog; the result comes back here.
+    val connectLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            showToast(context, "Done. Your phone connects to this network now.")
+        } else {
+            showToast(context, "The network was not added.")
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Wi-Fi network found", style = MaterialTheme.typography.titleMedium)
+            for (line in lines) Text(line)
+            if (hidden) Text("Hidden network")
+
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        val (intent, problem) = WifiConnector.addNetworksIntent(qr)
+                        if (intent == null) {
+                            showToast(
+                                context,
+                                if (problem.isNotEmpty()) problem else "Could not connect to this Wi-Fi."
+                            )
+                        } else {
+                            try {
+                                connectLauncher.launch(intent)
+                            } catch (e: Exception) {
+                                showToast(context, "Could not open the Android connect dialog.")
                             }
                         }
-                    ) { Text(if (savedMessage == null) "Save" else "Saved") }
-                    TextButton(onClick = onDone) { Text("Scan again") }
-                }
-                savedMessage?.let { Text(it) }
-            } else {
-                Text("This is not a Wi-Fi QR code", style = MaterialTheme.typography.titleMedium)
-                Text(found.raw)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = {
-                        copyText(context, found.raw)
-                        showToast(context, "Copied.")
-                    }) { Text("Copy") }
-                    TextButton(onClick = onDone) { Text("Scan again") }
-                }
+                    }
+                ) { Text("Connect") }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (record.pass.isBlank()) {
+                            showToast(context, "This network has no password.")
+                        } else {
+                            copyText(context, record.pass)
+                            showToast(context, "Password copied.")
+                        }
+                    }
+                ) { Text("Copy Password") }
             }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = { shareText(context, "Share Wi-Fi", details) }
+                ) { Text("Share") }
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        copyText(context, details)
+                        showToast(context, "Copied.")
+                    }
+                ) { Text("Copy") }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Button(
+                    enabled = savedMessage == null,
+                    onClick = {
+                        if (!pressed[0]) {
+                            pressed[0] = true
+                            val counts = vm.addIncoming(listOf(record))
+                            val message = Feedback.single(counts.first, counts.second)
+                            savedMessage = message
+                            showToast(context, message)
+                        }
+                    }
+                ) { Text(if (savedMessage == null) "Save" else "Saved") }
+                TextButton(onClick = onDone) { Text("Scan again") }
+            }
+            savedMessage?.let { Text(it) }
         }
     }
 }
