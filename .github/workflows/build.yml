@@ -70,6 +70,9 @@ jobs:
           gradle assembleDebug --stacktrace $SIGNING
 
       - name: Save the APK so you can download it
+        # GitHub's artifact storage has a quota. When it is full the upload is refused, but the
+        # permanent release link below must still be published, so this step is not fatal.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: WifiVault-debug-apk
