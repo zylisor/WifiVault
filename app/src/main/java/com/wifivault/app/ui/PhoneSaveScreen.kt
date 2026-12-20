@@ -1,0 +1,409 @@
+package com.wifivault.app.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.wifivault.app.MainViewModel
+import com.wifivault.app.core.PhoneSave
+import com.wifivault.app.core.WifiConnectPlan
+import com.wifivault.app.core.WifiRecord
+import com.wifivault.app.scan.PhoneLinkState
+import com.wifivault.app.scan.WifiConnector
+
+private fun hasFineLocation(context: Context): Boolean =
+    ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
+        PackageManager.PERMISSION_GRANTED
+
+/**
+ * One-click save. The button sends every vault record that Android can add to the phone's own
+ * "add network" dialog in one go (the user confirms once). After that the screen lists the records
+ * as Saved Wi-Fi (on the phone), Unsaved Wi-Fi and Unrecognized Wi-Fi. Saved networks can be
+ * connected, reconnected and disconnected from here; Forget opens Wi-Fi settings, because Android
+ * does not let apps forget a saved network.
+ */
+@Composable
+fun PhoneSaveScreen(vm: MainViewModel) {
+    val context = LocalContext.current
+    val records by vm.records.collectAsState()
+    val savedOnPhone by vm.phoneSaved.collectAsState()
+    val link by vm.phoneLink.state.collectAsState()
+
+    val buckets = remember(records, savedOnPhone) { PhoneSave.buckets(records, savedOnPhone) }
+
+    var status by remember { mutableStateOf("") }
+    var hasLocation by remember { mutableStateOf(hasFineLocation(context)) }
+    var phoneSsid by remember { mutableStateOf("") }
+    // The plans sent to the Android dialog, so its answer can be matched back to the network names.
+    var pending by remember { mutableStateOf<List<WifiConnectPlan>>(emptyList()) }
+    var forgetTarget by remember { mutableStateOf<WifiRecord?>(null) }
+
+    fun refreshPhoneSsid() {
+        phoneSsid = if (hasFineLocation(context)) vm.phoneLink.currentSsid() else ""
+    }
+
+    val addLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val plans = pending
+        pending = emptyList()
+        if (result.resultCode == Activity.RESULT_OK) {
+            val ok = PhoneSave.savedFromCodes(WifiConnector.addResultCodes(result.data), plans.size)
+            val saved = plans.filterIndexed { i, _ -> ok[i] }.map { it.ssid }
+            vm.markPhoneSaved(saved)
+            status = when {
+                plans.isEmpty() -> ""
+                saved.size == plans.size -> "Saved ${saved.size} of ${plans.size} network(s) on the phone."
+                saved.isEmpty() -> "Android did not save any of the ${plans.size} network(s)."
+                else -> "Saved ${saved.size} of ${plans.size} network(s). The others were not saved."
+            }
+        } else {
+            status = "Nothing was saved. The Android dialog was closed."
+        }
+    }
+
+    val locationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        hasLocation = result[Manifest.permission.ACCESS_FINE_LOCATION] == true
+        refreshPhoneSsid()
+    }
+
+    val settingsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { refreshPhoneSsid() }
+
+    LaunchedEffect(Unit) { refreshPhoneSsid() }
+    LaunchedEffect(link.ssid, link.phase) {
+        if (link.phase == PhoneLinkState.CONNECTED) refreshPhoneSsid()
+    }
+
+    fun save(plans: List<WifiConnectPlan>) {
+        val (intent, problem) = WifiConnector.addNetworksIntent(plans)
+        if (intent == null) {
+            showToast(context, if (problem.isNotEmpty()) problem else "Could not open the Android save dialog.")
+            return
+        }
+        pending = plans
+        try {
+            addLauncher.launch(intent)
+        } catch (e: Exception) {
+            pending = emptyList()
+            showToast(context, "Could not open the Android save dialog.")
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Header("One-Click Save") { vm.goBack() }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(16.dp)
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Save every Wi-Fi record from the app on your phone with one tap. Android shows " +
+                            "its own dialog once: tap Connect there and Android adds the networks to the phone.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = buckets.plans.isNotEmpty(),
+                        onClick = { save(buckets.plans) }
+                    ) {
+                        Text(
+                            if (buckets.plans.isEmpty()) "Save all Wi-Fi"
+                            else "Save all Wi-Fi (${buckets.plans.size})"
+                        )
+                    }
+                    if (records.isEmpty()) {
+                        Text(
+                            "No Wi-Fi records in the app yet. Add them first with the QR Scanner, OCR import or Paste / Import.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    } else if (buckets.plans.isEmpty() && buckets.unsaved.isEmpty()) {
+                        Text(
+                            "Every record that Android can add is already saved on the phone.",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
+                    if (link.message.isNotEmpty()) Text(link.message, style = MaterialTheme.typography.bodyMedium)
+                    if (!hasLocation) {
+                        OutlinedButton(onClick = {
+                            locationLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }) { Text("Allow location to see the current Wi-Fi") }
+                    } else if (phoneSsid.isNotEmpty()) {
+                        Text("Phone is on Wi-Fi: $phoneSsid", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text(
+                        "Android does not let apps read every Wi-Fi saved on the phone, so Saved Wi-Fi here " +
+                            "means networks this app saved on the phone. Connect and Reconnect use Android's " +
+                            "network request: the phone stays on that Wi-Fi while Wi-Fi Vault asks for it, and " +
+                            "lets go when you disconnect or leave the app. Forget opens Wi-Fi settings, because " +
+                            "Android does not let apps forget a saved network.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            }
+
+            item { SectionTitle("Saved Wi-Fi (${buckets.saved.size})") }
+            if (buckets.saved.isEmpty()) {
+                item { EmptyLine("Nothing saved on the phone yet. Press \"Save all Wi-Fi\".") }
+            } else {
+                items(buckets.saved, key = { "saved-" + it.id }) { r ->
+                    val plan = PhoneSave.plan(r).plan
+                    if (plan != null) {
+                        SavedPhoneRow(
+                            record = r,
+                            plan = plan,
+                            link = link,
+                            phoneSsid = phoneSsid,
+                            onConnect = { vm.phoneLink.connect(plan) },
+                            onDisconnect = { vm.phoneLink.disconnect() },
+                            onForget = { forgetTarget = r }
+                        )
+                    }
+                }
+            }
+
+            item { SectionTitle("Unsaved Wi-Fi (${buckets.unsaved.size})") }
+            if (buckets.unsaved.isEmpty()) {
+                item {
+                    EmptyLine(
+                        if (records.isEmpty()) "No records yet."
+                        else "Every network that Android can save is on the phone."
+                    )
+                }
+            } else {
+                items(buckets.unsaved, key = { "unsaved-" + it.id }) { r ->
+                    val plan = PhoneSave.plan(r).plan
+                    if (plan != null) {
+                        UnsavedPhoneRow(
+                            record = r,
+                            link = link,
+                            onSave = { save(listOf(plan)) },
+                            onConnect = { vm.phoneLink.connect(plan) },
+                            onDisconnect = { vm.phoneLink.disconnect() }
+                        )
+                    }
+                }
+            }
+
+            item { SectionTitle("Unrecognized Wi-Fi (${buckets.unrecognized.size})") }
+            if (buckets.unrecognized.isEmpty()) {
+                item { EmptyLine("No unrecognized records.") }
+            } else {
+                items(buckets.unrecognized, key = { "unknown-" + it.record.id }) { u ->
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (u.record.ssid.isBlank()) "(no name)" else u.record.ssid,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (u.record.pass.isNotBlank()) Text("PASS: ${u.record.pass}")
+                            Text(u.reason, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val target = forgetTarget
+    if (target != null) {
+        AlertDialog(
+            onDismissRequest = { forgetTarget = null },
+            title = { Text("Forget ${target.ssid}?") },
+            text = {
+                Text(
+                    "Android does not let apps forget a saved network. Tap \"Open Wi-Fi settings\", " +
+                        "tap ${target.ssid}, then tap Forget. Come back here, then tap \"I forgot it\"."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    try {
+                        settingsLauncher.launch(Intent(Settings.ACTION_WIFI_SETTINGS))
+                    } catch (e: Exception) {
+                        showToast(context, "Could not open Wi-Fi settings.")
+                    }
+                }) { Text("Open Wi-Fi settings") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { forgetTarget = null }) { Text("Cancel") }
+                    TextButton(onClick = {
+                        vm.markPhoneForgotten(target.ssid)
+                        forgetTarget = null
+                        status = "${target.ssid} moved to Unsaved Wi-Fi."
+                        refreshPhoneSsid()
+                    }) { Text("I forgot it") }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.titleMedium,
+        modifier = Modifier.padding(top = 8.dp)
+    )
+}
+
+@Composable
+private fun EmptyLine(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall)
+}
+
+/** A network the app saved on the phone: Connect / Reconnect / Disconnect, and Forget. */
+@Composable
+private fun SavedPhoneRow(
+    record: WifiRecord,
+    plan: WifiConnectPlan,
+    link: PhoneLinkState,
+    phoneSsid: String,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit,
+    onForget: () -> Unit
+) {
+    val mine = link.ssid == record.ssid
+    val connectedHere = mine && link.phase == PhoneLinkState.CONNECTED
+    val connectingHere = mine && link.phase == PhoneLinkState.CONNECTING
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = if (record.ssid.isBlank()) "(no name)" else record.ssid,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            if (record.pass.isNotBlank()) Text("PASS: ${record.pass}")
+            if (connectedHere) Text("Connected from this app", style = MaterialTheme.typography.bodySmall)
+            if (connectingHere) Text("Connecting...", style = MaterialTheme.typography.bodySmall)
+            if (!connectedHere && phoneSsid.isNotEmpty() && phoneSsid == record.ssid) {
+                Text("Phone is on this Wi-Fi now", style = MaterialTheme.typography.bodySmall)
+            }
+            if (connectedHere) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(modifier = Modifier.weight(1f), onClick = onDisconnect) { Text("Disconnect") }
+                    OutlinedButton(modifier = Modifier.weight(1f), onClick = onConnect) { Text("Reconnect") }
+                }
+                OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = onForget) { Text("Forget") }
+            } else if (connectingHere) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(modifier = Modifier.weight(1f), onClick = onDisconnect) { Text("Cancel") }
+                    OutlinedButton(modifier = Modifier.weight(1f), onClick = onForget) { Text("Forget") }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(modifier = Modifier.weight(1f), onClick = onConnect) { Text("Connect") }
+                    OutlinedButton(modifier = Modifier.weight(1f), onClick = onForget) { Text("Forget") }
+                }
+            }
+        }
+    }
+}
+
+/** A record that can still be saved on the phone: Save (one Android dialog) or Connect. */
+@Composable
+private fun UnsavedPhoneRow(
+    record: WifiRecord,
+    link: PhoneLinkState,
+    onSave: () -> Unit,
+    onConnect: () -> Unit,
+    onDisconnect: () -> Unit
+) {
+    val mine = link.ssid == record.ssid
+    val connectedHere = mine && link.phase == PhoneLinkState.CONNECTED
+    val connectingHere = mine && link.phase == PhoneLinkState.CONNECTING
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = if (record.ssid.isBlank()) "(no name)" else record.ssid,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            if (record.pass.isNotBlank()) Text("PASS: ${record.pass}")
+            if (connectedHere) Text("Connected from this app", style = MaterialTheme.typography.bodySmall)
+            if (connectingHere) Text("Connecting...", style = MaterialTheme.typography.bodySmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(modifier = Modifier.weight(1f), onClick = onSave) { Text("Save on phone") }
+                when {
+                    connectedHere -> OutlinedButton(modifier = Modifier.weight(1f), onClick = onDisconnect) {
+                        Text("Disconnect")
+                    }
+                    connectingHere -> OutlinedButton(modifier = Modifier.weight(1f), onClick = onDisconnect) {
+                        Text("Cancel")
+                    }
+                    else -> OutlinedButton(modifier = Modifier.weight(1f), onClick = onConnect) {
+                        Text("Connect")
+                    }
+                }
+            }
+        }
+    }
+}

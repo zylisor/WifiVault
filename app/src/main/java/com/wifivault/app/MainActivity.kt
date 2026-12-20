@@ -31,6 +31,7 @@ import com.wifivault.app.ui.MenuScreen
 import com.wifivault.app.ui.MigrationScreen
 import com.wifivault.app.ui.OcrScreen
 import com.wifivault.app.ui.PasteScreen
+import com.wifivault.app.ui.PhoneSaveScreen
 import com.wifivault.app.ui.QrScreen
 import com.wifivault.app.ui.SavedScreen
 import com.wifivault.app.ui.ScannerScreen
@@ -143,6 +144,7 @@ fun WifiVaultApp(vm: MainViewModel, activity: ComponentActivity) {
                     is Screen.CopyAll -> CopyAllScreen(vm)
                     is Screen.Paste -> PasteScreen(vm)
                     is Screen.Migration -> MigrationScreen(vm)
+                    is Screen.PhoneSave -> PhoneSaveScreen(vm)
                     is Screen.Settings -> SettingsScreen(vm)
                 }
             }

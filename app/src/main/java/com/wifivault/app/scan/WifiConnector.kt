@@ -5,6 +5,7 @@ import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.provider.Settings
 import com.wifivault.app.core.WifiConnect
+import com.wifivault.app.core.WifiConnectPlan
 import com.wifivault.app.core.WifiQr
 
 /**
@@ -28,24 +29,49 @@ object WifiConnector {
     fun addNetworksIntent(qr: WifiQr): Pair<Intent?, String> {
         val decision = WifiConnect.plan(qr)
         val plan = decision.plan ?: return Pair(null, decision.message)
+        return addNetworksIntent(listOf(plan))
+    }
+
+    /**
+     * One system dialog that saves every network in [plans] at once (Android 11 and newer).
+     * Returns null with a message when Android 10 cannot show the dialog.
+     */
+    fun addNetworksIntent(plans: List<WifiConnectPlan>): Pair<Intent?, String> {
+        if (plans.isEmpty()) return Pair(null, "Nothing to save.")
         if (Build.VERSION.SDK_INT < 30) return Pair(null, OLD_ANDROID_MESSAGE)
         return try {
-            val builder = WifiNetworkSuggestion.Builder().setSsid(plan.ssid)
-            when (plan.kind) {
-                WifiConnect.WPA3 -> builder.setWpa3Passphrase(plan.pass)
-                WifiConnect.WPA2 -> builder.setWpa2Passphrase(plan.pass)
-                WifiConnect.OWE -> builder.setIsEnhancedOpen(true)
-                // OPEN: no password and no Enhanced Open: a plain open network.
-            }
-            if (plan.hidden) builder.setIsHiddenSsid(true)
+            val list = ArrayList<WifiNetworkSuggestion>()
+            for (plan in plans) list.add(suggestion(plan))
             val intent = Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
-            intent.putParcelableArrayListExtra(
-                Settings.EXTRA_WIFI_NETWORK_LIST,
-                arrayListOf(builder.build())
-            )
+            intent.putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, list)
             Pair(intent, "")
         } catch (e: Exception) {
             Pair(null, FAILED_MESSAGE)
         }
+    }
+
+    /**
+     * The per-network result codes from the add-network dialog's answer (Android 11 and newer),
+     * or null when the answer holds no list. The codes match [PhoneSave] RESULT_* constants.
+     */
+    fun addResultCodes(data: Intent?): List<Int>? {
+        if (data == null) return null
+        return try {
+            data.getIntegerArrayListExtra(Settings.EXTRA_WIFI_NETWORK_RESULT_LIST)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun suggestion(plan: WifiConnectPlan): WifiNetworkSuggestion {
+        val builder = WifiNetworkSuggestion.Builder().setSsid(plan.ssid)
+        when (plan.kind) {
+            WifiConnect.WPA3 -> builder.setWpa3Passphrase(plan.pass)
+            WifiConnect.WPA2 -> builder.setWpa2Passphrase(plan.pass)
+            WifiConnect.OWE -> builder.setIsEnhancedOpen(true)
+            // OPEN: no password and no Enhanced Open: a plain open network.
+        }
+        if (plan.hidden) builder.setIsHiddenSsid(true)
+        return builder.build()
     }
 }

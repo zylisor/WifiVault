@@ -6,6 +6,7 @@ import com.wifivault.app.core.ImportResult
 import com.wifivault.app.core.ManualEntry
 import com.wifivault.app.core.NoteParser
 import com.wifivault.app.core.NoteSync
+import com.wifivault.app.core.PhoneSave
 import com.wifivault.app.core.SaveResult
 import com.wifivault.app.core.SavedSort
 import com.wifivault.app.core.Sources
@@ -2607,5 +2608,87 @@ class CoreTest {
         val noPass = WifiConnect.plan(WifiQr("Kamal", "", "WPA", false))
         assertFalse(noPass.ok)
         assertTrue(noPass.message.contains("no password"))
+    }
+
+    // ---------- one-click save (PhoneSave) ----------
+
+    @Test
+    fun phoneSave_planUsesWpa2AndRefusesWhatAndroidCannotAdd() {
+        val ok = PhoneSave.plan(WifiRecord(ssid = "Home", pass = "12345678"))
+        assertTrue(ok.ok)
+        assertEquals(WifiConnect.WPA2, ok.plan!!.kind)
+        assertEquals("Home", ok.plan!!.ssid)
+        assertEquals("12345678", ok.plan!!.pass)
+
+        val noPass = PhoneSave.plan(WifiRecord(ssid = "Home", pass = ""))
+        assertFalse(noPass.ok)
+        assertEquals(PhoneSave.NO_PASSWORD_MESSAGE, noPass.message)
+
+        val noName = PhoneSave.plan(WifiRecord(ssid = "", pass = "12345678"))
+        assertFalse(noName.ok)
+        assertEquals(PhoneSave.NO_NAME_MESSAGE, noName.message)
+
+        assertFalse(PhoneSave.plan(WifiRecord(ssid = "Home", pass = "1234")).ok)
+        assertFalse(PhoneSave.plan(WifiRecord(ssid = "Home", pass = "a".repeat(64))).ok)
+        assertFalse(PhoneSave.plan(WifiRecord(ssid = "n".repeat(33), pass = "12345678")).ok)
+    }
+
+    @Test
+    fun phoneSave_bucketsSplitSavedUnsavedAndUnrecognized() {
+        val a = WifiRecord(id = "a", ssid = "Home", pass = "12345678")
+        val b = WifiRecord(id = "b", ssid = "Office", pass = "abcdefgh")
+        val c = WifiRecord(id = "c", ssid = "Cafe", pass = "")
+        val d = WifiRecord(id = "d", ssid = "Home", pass = "87654321")
+        val e = WifiRecord(id = "e", ssid = "Short", pass = "123")
+
+        val r = PhoneSave.buckets(listOf(a, b, c, d, e), setOf("Home"))
+        assertEquals(listOf("a", "d"), r.saved.map { it.id })
+        assertEquals(listOf("b"), r.unsaved.map { it.id })
+        assertEquals(listOf("c", "e"), r.unrecognized.map { it.record.id })
+        assertEquals(PhoneSave.NO_PASSWORD_MESSAGE, r.unrecognized[0].reason)
+        assertTrue(r.unrecognized[1].reason.contains("8 to 63"))
+        assertEquals(listOf("Office"), r.plans.map { it.ssid })
+    }
+
+    @Test
+    fun phoneSave_sendsOnePlanPerNameAndOnlyUnsavedNetworks() {
+        val a = WifiRecord(id = "a", ssid = "Home", pass = "12345678")
+        val b = WifiRecord(id = "b", ssid = "Home", pass = "12345679")
+        val c = WifiRecord(id = "c", ssid = "Cafe", pass = "")
+        val r = PhoneSave.buckets(listOf(a, b, c), emptySet())
+        assertEquals(listOf("a", "b"), r.unsaved.map { it.id })
+        assertEquals(1, r.plans.size)
+        assertEquals("Home", r.plans[0].ssid)
+        assertEquals("12345678", r.plans[0].pass)
+        assertTrue(r.saved.isEmpty())
+
+        // A saved name is never sent again, and a name without a password never becomes "open".
+        val again = PhoneSave.buckets(listOf(a, b, c), setOf("Home"))
+        assertTrue(again.plans.isEmpty())
+        assertTrue(again.unsaved.isEmpty())
+        assertEquals(2, again.saved.size)
+    }
+
+    @Test
+    fun phoneSave_resultCodesDecideWhichNetworksWereSaved() {
+        assertTrue(PhoneSave.savedFromCodes(null, 2).all { it })
+        assertEquals(
+            listOf(true, false, true),
+            PhoneSave.savedFromCodes(
+                listOf(PhoneSave.RESULT_SUCCESS, PhoneSave.RESULT_FAILED, PhoneSave.RESULT_ALREADY_EXISTS),
+                3
+            ).toList()
+        )
+        // No list at all: the user accepted the dialog, so every network counts as saved.
+        assertTrue(PhoneSave.savedFromCodes(emptyList(), 2).all { it })
+        // A short list: a network without a code does not count as saved.
+        assertEquals(
+            listOf(true, false),
+            PhoneSave.savedFromCodes(listOf(PhoneSave.RESULT_SUCCESS), 2).toList()
+        )
+        // Extra codes are ignored.
+        assertEquals(listOf(true), PhoneSave.savedFromCodes(listOf(0, 0), 1).toList())
+        // A rejected entry (RESULT_CANCELED = -1) does not count as saved.
+        assertEquals(listOf(false), PhoneSave.savedFromCodes(listOf(-1), 1).toList())
     }
 }

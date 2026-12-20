@@ -1227,6 +1227,86 @@ object WifiDetails {
 }
 
 /* ------------------------------------------------------------------ */
+/* One-click save: which vault records can go to the phone, and how    */
+/* ------------------------------------------------------------------ */
+
+/** A record Android cannot save from an app, with the reason shown under it. */
+data class PhoneUnrecognized(val record: WifiRecord, val reason: String)
+
+/**
+ * The result of [PhoneSave.buckets]: records the app already saved on the phone, records that can
+ * still be saved, and records that Android cannot save. [plans] holds one plan per unique network
+ * name in [unsaved], in list order: these go to Android in one dialog.
+ */
+data class PhoneBuckets(
+    val saved: List<WifiRecord>,
+    val unsaved: List<WifiRecord>,
+    val unrecognized: List<PhoneUnrecognized>,
+    val plans: List<WifiConnectPlan>
+)
+
+/**
+ * One-click save. Stored records hold a name and a password but no security type, so a record with
+ * a password is a WPA/WPA2 network; a record without a name or without a password is never guessed
+ * to be an open network: it is reported as unrecognized with the reason.
+ */
+object PhoneSave {
+    const val NO_NAME_MESSAGE = "No network name is saved for this record."
+    const val NO_PASSWORD_MESSAGE = "No password is saved for this network."
+
+    /** The result codes Android sends back, one per network, for the add-network dialog. */
+    const val RESULT_SUCCESS = 0
+    const val RESULT_FAILED = 1
+    const val RESULT_ALREADY_EXISTS = 2
+
+    /** What Android needs to save [record], or a message that says why it cannot be saved. */
+    fun plan(record: WifiRecord): WifiConnectDecision {
+        if (record.ssid.isBlank()) return WifiConnectDecision(null, NO_NAME_MESSAGE)
+        if (record.pass.isBlank()) return WifiConnectDecision(null, NO_PASSWORD_MESSAGE)
+        return WifiConnect.plan(WifiQr(record.ssid, record.pass, "WPA", false))
+    }
+
+    /**
+     * Splits the vault into saved (name in [savedOnPhone]), unsaved (can be saved now) and
+     * unrecognized (Android cannot save it). [PhoneBuckets.plans] has one plan per unique name in
+     * [unsaved], so the same network is never sent to Android twice.
+     */
+    fun buckets(records: List<WifiRecord>, savedOnPhone: Set<String>): PhoneBuckets {
+        val saved = ArrayList<WifiRecord>()
+        val unsaved = ArrayList<WifiRecord>()
+        val unrecognized = ArrayList<PhoneUnrecognized>()
+        val plans = ArrayList<WifiConnectPlan>()
+        val seen = HashSet<String>()
+        for (r in records) {
+            val decision = plan(r)
+            val p = decision.plan
+            if (p == null) {
+                unrecognized.add(PhoneUnrecognized(r, decision.message))
+            } else if (r.ssid in savedOnPhone) {
+                saved.add(r)
+            } else {
+                unsaved.add(r)
+                if (seen.add(r.ssid)) plans.add(p)
+            }
+        }
+        return PhoneBuckets(saved, unsaved, unrecognized, plans)
+    }
+
+    /**
+     * Which networks of one add-network dialog were saved on the phone. [codes] is the result list
+     * Android returns, one code per network; null or empty when Android sent no list (the user
+     * accepted the dialog, so every network counts as saved). A missing code counts as not saved.
+     */
+    fun savedFromCodes(codes: List<Int>?, count: Int): BooleanArray {
+        if (codes == null || codes.isEmpty()) return BooleanArray(count) { true }
+        return BooleanArray(count) { i ->
+            val c = codes.getOrNull(i)
+            c == RESULT_SUCCESS || c == RESULT_ALREADY_EXISTS
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* CSV export / import                                                 */
 /* ------------------------------------------------------------------ */
 

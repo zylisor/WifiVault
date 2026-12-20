@@ -19,6 +19,7 @@ import com.wifivault.app.core.VaultLogic
 import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.data.VaultStore
 import com.wifivault.app.scan.ImageReader
+import com.wifivault.app.scan.WifiPhoneLink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +45,7 @@ sealed class Screen {
     data object CopyAll : Screen()
     data object Paste : Screen()
     data object Migration : Screen()
+    data object PhoneSave : Screen()
     data object Settings : Screen()
 }
 
@@ -344,6 +346,43 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val parsed = VaultLogic.parseAny(text, source)
         val counts = addIncoming(parsed)
         return ImportResult(counts.first, counts.second, parsed.size)
+    }
+
+    /* ---------------- one-click save on the phone ---------------- */
+
+    /**
+     * Network names this app saved on the phone through Android's add-network dialog. Android does
+     * not let a normal app list the phone's saved networks, so this list is what Saved Wi-Fi means
+     * on the One-Click Save screen.
+     */
+    private val _phoneSaved = MutableStateFlow(readPhoneSaved())
+    val phoneSaved: StateFlow<Set<String>> = _phoneSaved.asStateFlow()
+
+    /** Connect, reconnect and disconnect through Android's network request. */
+    val phoneLink = WifiPhoneLink(appContext)
+
+    private fun readPhoneSaved(): Set<String> =
+        prefs.getStringSet("phone_saved_ssids", emptySet())?.toSet() ?: emptySet()
+
+    private fun writePhoneSaved(set: Set<String>) {
+        _phoneSaved.value = set
+        prefs.edit().putStringSet("phone_saved_ssids", HashSet(set)).apply()
+    }
+
+    /** Remembers that Android saved these network names on the phone. */
+    fun markPhoneSaved(ssids: Collection<String>) {
+        if (ssids.isEmpty()) return
+        writePhoneSaved(readPhoneSaved() + ssids)
+    }
+
+    /** The user forgot this network in the phone's Wi-Fi settings. */
+    fun markPhoneForgotten(ssid: String) {
+        writePhoneSaved(readPhoneSaved() - ssid)
+    }
+
+    override fun onCleared() {
+        phoneLink.disconnect(quiet = true)
+        super.onCleared()
     }
 
     fun copyAllText(): String = NoteParser.formatAll(_records.value)
