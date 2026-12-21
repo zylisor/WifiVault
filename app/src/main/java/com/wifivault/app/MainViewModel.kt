@@ -38,6 +38,9 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
+/** The name shown on the profile and in the home menu until the user changes it. */
+private const val DEFAULT_PROFILE_NAME = "Sakib"
+
 sealed class Screen {
     data object Menu : Screen()
     data object Scanner : Screen()
@@ -50,6 +53,7 @@ sealed class Screen {
     data object Migration : Screen()
     data object PhoneSave : Screen()
     data object Update : Screen()
+    data object Profile : Screen()
     data object Settings : Screen()
 }
 
@@ -187,6 +191,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun goBack() {
         if (screen is Screen.Detail) {
+            // A record opened from the Home list goes back to Home.
+            if (detailFromHome) {
+                detailFromHome = false
+                screen = Screen.Menu
+                return
+            }
             // A record opened from the Saved list is a RETURN: the list shows the same search,
             // filter and position again (the list restores them). A record opened from somewhere
             // else (the OCR lists) did not come from the list, so the list is shown fresh.
@@ -195,6 +205,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             screen = Screen.Menu
         }
+    }
+
+    /** True when the open record was opened from the Home list, so Back returns to Home. */
+    private var detailFromHome = false
+
+    /** Opens a record from the Home list; Back from the record returns to Home. */
+    fun openDetailFromHome(id: String) {
+        detailFromHome = true
+        savedPosition = null
+        screen = Screen.Detail(id)
     }
 
     /** Set just before opening a blank record, so Detail can start with a helpful note. */
@@ -246,6 +266,34 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     fun setTheme(value: String) {
         _theme.value = value
         prefs.edit().putString("theme", value).apply()
+    }
+
+    /** The name on the profile and in the home menu. */
+    private val _profileName = MutableStateFlow(prefs.getString("profile_name", DEFAULT_PROFILE_NAME) ?: DEFAULT_PROFILE_NAME)
+    val profileName: StateFlow<String> = _profileName.asStateFlow()
+
+    /** The profile photo chosen by the user (a picture URI), or "" when only the initial is shown. */
+    private val _profilePhoto = MutableStateFlow(prefs.getString("profile_photo", "") ?: "")
+    val profilePhoto: StateFlow<String> = _profilePhoto.asStateFlow()
+
+    /** True when passwords are masked on the home screen. */
+    private val _hidePasswords = MutableStateFlow(prefs.getBoolean("hide_passwords", false))
+    val hidePasswords: StateFlow<Boolean> = _hidePasswords.asStateFlow()
+
+    fun setProfileName(value: String) {
+        val name = value.trim().ifEmpty { DEFAULT_PROFILE_NAME }
+        _profileName.value = name
+        prefs.edit().putString("profile_name", name).apply()
+    }
+
+    fun setProfilePhoto(uri: String) {
+        _profilePhoto.value = uri
+        prefs.edit().putString("profile_photo", uri).apply()
+    }
+
+    fun setHidePasswords(value: Boolean) {
+        _hidePasswords.value = value
+        prefs.edit().putBoolean("hide_passwords", value).apply()
     }
 
     fun setFillMissingWps(value: Boolean) {

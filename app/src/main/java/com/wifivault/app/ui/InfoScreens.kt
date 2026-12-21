@@ -4,6 +4,7 @@ import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,7 +19,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -34,8 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
-import com.wifivault.app.core.Feedback
 import com.wifivault.app.core.Sources
+import com.wifivault.app.core.Feedback
 import com.wifivault.app.data.BackupEntry
 import com.wifivault.app.data.BackupManager
 import com.wifivault.app.data.FileIo
@@ -93,14 +93,16 @@ fun MigrationScreen(vm: MainViewModel) {
     }
 }
 
-/** 7.11  Settings. */
+/** 7.11  Settings: the same switches and backup tools as before, in the row style. */
 @Composable
 fun SettingsScreen(vm: MainViewModel) {
     val theme by vm.theme.collectAsState()
     val fill by vm.fillMissingWps.collectAsState()
     val merge by vm.mergeByNamePassword.collectAsState()
+    val hide by vm.hidePasswords.collectAsState()
     val records by vm.records.collectAsState()
     var confirmDelete by remember { mutableStateOf(false) }
+    var chooseTheme by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -141,90 +143,104 @@ fun SettingsScreen(vm: MainViewModel) {
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Theme", style = MaterialTheme.typography.titleMedium)
-            ThemeOption("System default", "system", theme) { vm.setTheme("system") }
-            ThemeOption("Light", "light", theme) { vm.setTheme("light") }
-            ThemeOption("Dark", "dark", theme) { vm.setTheme("dark") }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Fill missing WPS on same MAC", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "When an old record has a MAC but no WPS, and a new record has the same MAC and a WPS, " +
-                            "update the old record instead of adding a new one.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
+            SettingRow(
+                title = "Theme",
+                subtitle = "App appearance",
+                trailingText = when (theme) {
+                    "dark" -> "Dark"
+                    "light" -> "Light"
+                    else -> "System default"
                 }
-                Switch(checked = fill, onCheckedChange = { vm.setFillMissingWps(it) })
-            }
+            ) { chooseTheme = true }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("Wi-Fi + Password Merge", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "Same network name AND same password = one record. The fuller one is kept.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                Switch(checked = merge, onCheckedChange = { vm.setMergeByNamePassword(it) })
-            }
-
-            Text("Automatic backup", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "Choose a folder, and Wi-Fi Vault will save a backup text file there on its own. " +
-                    "Only the newest ${BackupManager.KEEP} backups are kept; the oldest one is deleted " +
-                    "automatically when a new one is made. Android may delay this a little to save battery, " +
-                    "especially in a battery-saving mode.",
-                style = MaterialTheme.typography.bodySmall
+            SettingSwitchRow(
+                title = "Skip duplicates",
+                subtitle = "When importing networks",
+                checked = merge,
+                onChange = { vm.setMergeByNamePassword(it) }
             )
-            Text("Folder: $folderLabel")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { folderLauncher.launch(null) }) {
-                    Text(if (folderLabel == "Not chosen yet") "Choose folder" else "Change folder")
-                }
-                Button(
-                    enabled = folderLabel != "Not chosen yet" && !backupBusy,
-                    onClick = {
-                        backupBusy = true
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) { BackupManager.runBackupNow(context) }
-                            backupBusy = false
-                            folderVersion++
-                            showToast(
-                                context,
-                                if (ok) "Backup saved." else "Could not save a backup. Check the folder."
-                            )
+
+            SettingSwitchRow(
+                title = "Fill missing WPS on same MAC",
+                subtitle = "An old record with a MAC and no WPS gets the WPS from the new one",
+                checked = fill,
+                onChange = { vm.setFillMissingWps(it) }
+            )
+
+            SettingSwitchRow(
+                title = "Hide passwords",
+                subtitle = "Mask them on the home screen",
+                checked = hide,
+                onChange = { vm.setHidePasswords(it) }
+            )
+
+            SettingRow(
+                title = "Check for updates",
+                subtitle = "Uses internet only for this check"
+            ) { vm.openUpdate() }
+
+            Text(
+                "Automatic backup",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Choose a folder, and Wi-Fi Vault will save a backup text file there on its own. " +
+                            "Only the newest ${BackupManager.KEEP} backups are kept; the oldest one is deleted " +
+                            "automatically when a new one is made. Android may delay this a little to save battery, " +
+                            "especially in a battery-saving mode.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text("Folder: $folderLabel")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { folderLauncher.launch(null) }) {
+                            Text(if (folderLabel == "Not chosen yet") "Choose folder" else "Change folder")
                         }
+                        Button(
+                            enabled = folderLabel != "Not chosen yet" && !backupBusy,
+                            onClick = {
+                                backupBusy = true
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) { BackupManager.runBackupNow(context) }
+                                    backupBusy = false
+                                    folderVersion++
+                                    showToast(
+                                        context,
+                                        if (ok) "Backup saved." else "Could not save a backup. Check the folder."
+                                    )
+                                }
+                            }
+                        ) { Text("Back up now") }
                     }
-                ) { Text("Back up now") }
+                    Text("How often", style = MaterialTheme.typography.titleSmall)
+                    FrequencyOption("Off", 0, frequency) {
+                        frequency = 0
+                        BackupManager.setFrequencyHours(context, 0)
+                    }
+                    FrequencyOption("Every 12 hours", 12, frequency) {
+                        frequency = 12
+                        BackupManager.setFrequencyHours(context, 12)
+                    }
+                    FrequencyOption("Every 24 hours", 24, frequency) {
+                        frequency = 24
+                        BackupManager.setFrequencyHours(context, 24)
+                    }
+                    Text(lastBackupLabel, style = MaterialTheme.typography.bodySmall)
+                }
             }
 
-            Text("How often", style = MaterialTheme.typography.titleSmall)
-            FrequencyOption("Off", 0, frequency) {
-                frequency = 0
-                BackupManager.setFrequencyHours(context, 0)
-            }
-            FrequencyOption("Every 12 hours", 12, frequency) {
-                frequency = 12
-                BackupManager.setFrequencyHours(context, 12)
-            }
-            FrequencyOption("Every 24 hours", 24, frequency) {
-                frequency = 24
-                BackupManager.setFrequencyHours(context, 24)
-            }
-            Text(lastBackupLabel, style = MaterialTheme.typography.bodySmall)
-
-            Text("Restore from a backup", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Restore from a backup",
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 8.dp)
+            )
             if (folderLabel == "Not chosen yet") {
                 Text(
                     "Choose a backup folder above first.",
@@ -242,21 +258,44 @@ fun SettingsScreen(vm: MainViewModel) {
             }
             OutlinedButton(onClick = { refreshBackups() }) { Text("Refresh this list") }
 
-            Text("Delete all records", style = MaterialTheme.typography.titleMedium)
-            Text(
-                "This removes every saved Wi-Fi record from the app. Use Copy All to Note first.",
-                style = MaterialTheme.typography.bodySmall
-            )
-            OutlinedButton(
-                enabled = records.isNotEmpty(),
-                onClick = { confirmDelete = true }
-            ) { Text("Delete all (${records.size})") }
+            SettingRow(
+                title = "Delete all networks",
+                subtitle = "This cannot be undone",
+                danger = true,
+                enabled = records.isNotEmpty()
+            ) { confirmDelete = true }
 
             Text(
-                "Wi-Fi Vault 2.1 · internet only for app updates · no ads · no tracking",
+                "Wi-Fi Vault 2.2 · internet only for app updates · no ads · no tracking",
                 style = MaterialTheme.typography.bodySmall
             )
         }
+    }
+
+    if (chooseTheme) {
+        AlertDialog(
+            onDismissRequest = { chooseTheme = false },
+            title = { Text("Theme") },
+            text = {
+                Column {
+                    ThemeOption("System default", "system", theme) {
+                        vm.setTheme("system")
+                        chooseTheme = false
+                    }
+                    ThemeOption("Light", "light", theme) {
+                        vm.setTheme("light")
+                        chooseTheme = false
+                    }
+                    ThemeOption("Dark", "dark", theme) {
+                        vm.setTheme("dark")
+                        chooseTheme = false
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { chooseTheme = false }) { Text("Close") }
+            }
+        )
     }
 
     if (confirmDelete) {
@@ -286,7 +325,9 @@ fun SettingsScreen(vm: MainViewModel) {
 @Composable
 private fun ThemeOption(label: String, value: String, current: String, onSelect: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RadioButton(selected = current == value, onClick = onSelect)
@@ -297,7 +338,9 @@ private fun ThemeOption(label: String, value: String, current: String, onSelect:
 @Composable
 private fun FrequencyOption(label: String, value: Int, current: Int, onSelect: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onSelect),
         verticalAlignment = Alignment.CenterVertically
     ) {
         RadioButton(selected = current == value, onClick = onSelect)
