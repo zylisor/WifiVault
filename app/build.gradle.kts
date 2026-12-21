@@ -22,8 +22,8 @@ android {
         applicationId = "com.wifivault.app"
         minSdk = appMinSdk
         targetSdk = appTargetSdk
-        versionCode = 11
-        versionName = "2.0"
+        versionCode = 12
+        versionName = "2.1"
 
         // CameraX / ML Kit ship a separate native library copy for each phone processor type.
         // Real phones use armeabi-v7a or arm64-v8a; x86 and x86_64 are only for computer
@@ -110,4 +110,6 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
     testImplementation("junit:junit:4.13.2")
+    // The same org.json that Android has built in, so the release JSON parser can be tested on the computer.
+    testImplementation("org.json:json:20240303")
 }

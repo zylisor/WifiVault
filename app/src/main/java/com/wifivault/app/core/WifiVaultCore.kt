@@ -1321,6 +1321,25 @@ object PhoneSave {
     const val RESULT_FAILED = 1
     const val RESULT_ALREADY_EXISTS = 2
 
+    /**
+     * The most networks one Android add-network dialog accepts. Android closes the dialog at once
+     * and saves nothing when the list holds more than five, so a longer list goes in several
+     * dialogs, one after the other.
+     */
+    const val MAX_PER_DIALOG = 5
+
+    /** Splits [plans] into lists of at most [MAX_PER_DIALOG], in the same order. */
+    fun batches(plans: List<WifiConnectPlan>): List<List<WifiConnectPlan>> {
+        if (plans.isEmpty()) return emptyList()
+        val out = ArrayList<List<WifiConnectPlan>>()
+        var i = 0
+        while (i < plans.size) {
+            out.add(plans.subList(i, minOf(i + MAX_PER_DIALOG, plans.size)).toList())
+            i += MAX_PER_DIALOG
+        }
+        return out
+    }
+
     /** What Android needs to save [record], or a message that says why it cannot be saved. */
     fun plan(record: WifiRecord): WifiConnectDecision {
         if (record.ssid.isBlank()) return WifiConnectDecision(null, NO_NAME_MESSAGE)
@@ -1365,6 +1384,44 @@ object PhoneSave {
             val c = codes.getOrNull(i)
             c == RESULT_SUCCESS || c == RESULT_ALREADY_EXISTS
         }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* App update: read the version of the latest build on GitHub          */
+/* ------------------------------------------------------------------ */
+
+/** The version of the app, or of a build on GitHub: a name like 2.1 and a build number. */
+data class AppVersion(val versionName: String, val versionCode: Int)
+
+/** A newer build found on GitHub, with the link to its APK file ("" when GitHub gave none). */
+data class UpdateInfo(val versionName: String, val versionCode: Int, val apkUrl: String)
+
+/**
+ * Compares the version of the latest build on GitHub with the app on the phone. The build number
+ * decides; when one side has no build number, the version names are compared part by part
+ * ("2.10" is higher than "2.9").
+ */
+object AppUpdate {
+    /** True when [remote] is a newer build than [current]. */
+    fun isNewer(remote: AppVersion, current: AppVersion): Boolean {
+        if (remote.versionCode > 0 && current.versionCode > 0) {
+            return remote.versionCode > current.versionCode
+        }
+        return compareNames(remote.versionName, current.versionName) > 0
+    }
+
+    /** Compares two dotted version names part by part: "2.10" is higher than "2.9". */
+    fun compareNames(a: String, b: String): Int {
+        val pa = a.trim().split(".")
+        val pb = b.trim().split(".")
+        val n = maxOf(pa.size, pb.size)
+        for (i in 0 until n) {
+            val x = pa.getOrNull(i)?.toIntOrNull() ?: 0
+            val y = pb.getOrNull(i)?.toIntOrNull() ?: 0
+            if (x != y) return x.compareTo(y)
+        }
+        return 0
     }
 }
 

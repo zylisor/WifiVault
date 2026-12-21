@@ -44,6 +44,7 @@ fun MenuScreen(vm: MainViewModel) {
         MenuCard("Copy All to Note", "Copy every record as text, or save a .txt / .csv file") { vm.screen = Screen.CopyAll }
         MenuCard("Paste / Import from Note", "Restore records from text or a file") { vm.screen = Screen.Paste }
         MenuCard("Wi-Fi Migration", "How to move your Wi-Fi to a new phone") { vm.screen = Screen.Migration }
+        MenuCard("Check for Update", "Check GitHub for a new version of Wi-Fi Vault") { vm.openUpdate() }
         MenuCard("Settings", "Theme, duplicate option, delete all") { vm.screen = Screen.Settings }
     }
 }

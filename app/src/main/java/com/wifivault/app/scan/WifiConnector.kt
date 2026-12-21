@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.provider.Settings
+import com.wifivault.app.core.PhoneSave
 import com.wifivault.app.core.WifiConnect
 import com.wifivault.app.core.WifiConnectPlan
 import com.wifivault.app.core.WifiQr
@@ -34,7 +35,9 @@ object WifiConnector {
 
     /**
      * One system dialog that saves every network in [plans] at once (Android 11 and newer).
-     * Returns null with a message when Android 10 cannot show the dialog.
+     * Android accepts at most five networks in one dialog (see [PhoneSave.MAX_PER_DIALOG]): a
+     * longer list opens a dialog that closes at once and saves nothing, so split it with
+     * [PhoneSave.batches] first. Returns null with a message when Android 10 cannot show the dialog.
      */
     fun addNetworksIntent(plans: List<WifiConnectPlan>): Pair<Intent?, String> {
         if (plans.isEmpty()) return Pair(null, "Nothing to save.")

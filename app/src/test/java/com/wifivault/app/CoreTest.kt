@@ -1,5 +1,7 @@
 package com.wifivault.app
 
+import com.wifivault.app.core.AppUpdate
+import com.wifivault.app.core.AppVersion
 import com.wifivault.app.core.Feedback
 import com.wifivault.app.core.Fields
 import com.wifivault.app.core.ImportResult
@@ -17,6 +19,7 @@ import com.wifivault.app.core.WifiConnectPlan
 import com.wifivault.app.core.WifiQr
 import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.core.resolveRestoreIndex
+import com.wifivault.app.data.UpdateManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -2690,5 +2693,61 @@ class CoreTest {
         assertEquals(listOf(true), PhoneSave.savedFromCodes(listOf(0, 0), 1).toList())
         // A rejected entry (RESULT_CANCELED = -1) does not count as saved.
         assertEquals(listOf(false), PhoneSave.savedFromCodes(listOf(-1), 1).toList())
+    }
+
+    @Test
+    fun phoneSave_batchesSplitThePlansIntoGroupsOfFive() {
+        assertEquals(5, PhoneSave.MAX_PER_DIALOG)
+        val plans = (1..12).map { WifiConnectPlan("Net$it", "12345678", WifiConnect.WPA2, false) }
+        val batches = PhoneSave.batches(plans)
+        assertEquals(listOf(5, 5, 2), batches.map { it.size })
+        assertEquals(plans, batches.flatten())
+        // Exactly five fit in one dialog; six need two.
+        assertEquals(listOf(5), PhoneSave.batches(plans.take(5)).map { it.size })
+        assertEquals(listOf(5, 1), PhoneSave.batches(plans.take(6)).map { it.size })
+        assertTrue(PhoneSave.batches(emptyList()).isEmpty())
+    }
+
+    // ---------- app update check (AppUpdate / UpdateManager) ----------
+
+    @Test
+    fun update_comparesTheRemoteVersionWithTheApp() {
+        // The build number decides when both sides have one.
+        assertTrue(AppUpdate.isNewer(AppVersion("2.1", 12), AppVersion("2.0", 11)))
+        assertFalse(AppUpdate.isNewer(AppVersion("2.0", 11), AppVersion("2.1", 12)))
+        assertFalse(AppUpdate.isNewer(AppVersion("2.1", 12), AppVersion("2.1", 12)))
+        assertFalse(AppUpdate.isNewer(AppVersion("2.0", 11), AppVersion("2.1", 11)))
+        // Without a build number the version names are compared part by part.
+        assertTrue(AppUpdate.isNewer(AppVersion("2.10", 0), AppVersion("2.9", 0)))
+        assertFalse(AppUpdate.isNewer(AppVersion("2.0", 0), AppVersion("2.1", 12)))
+        assertTrue(AppUpdate.isNewer(AppVersion("3.0", 0), AppVersion("2.1", 12)))
+        assertEquals(0, AppUpdate.compareNames("2.1", "2.1.0"))
+        assertTrue(AppUpdate.compareNames("2.1.1", "2.1") > 0)
+    }
+
+    @Test
+    fun update_parsesTheVersionFileOfTheRelease() {
+        assertEquals(AppVersion("2.1", 12), UpdateManager.parseVersionFile("""{"versionName":"2.1","versionCode":12}"""))
+        assertEquals(AppVersion("3.0.1", 130), UpdateManager.parseVersionFile("""{"versionCode":130,"versionName":"3.0.1"}"""))
+        // A build number and a name are both needed.
+        assertNull(UpdateManager.parseVersionFile("""{"versionName":"2.1"}"""))
+        assertNull(UpdateManager.parseVersionFile("""{"versionCode":12}"""))
+        assertNull(UpdateManager.parseVersionFile("""{"versionName":"","versionCode":12}"""))
+        assertNull(UpdateManager.parseVersionFile("""{"versionName":"2.1","versionCode":0}"""))
+        // The GitHub "not found" page and other text are not a version file.
+        assertNull(UpdateManager.parseVersionFile("Not Found"))
+        assertNull(UpdateManager.parseVersionFile(""))
+    }
+
+    @Test
+    fun update_linksPointAtTheLatestRelease() {
+        assertEquals(
+            "https://github.com/zylisor/WifiVault/releases/latest/download/version.json",
+            UpdateManager.VERSION_URL
+        )
+        assertEquals(
+            "https://github.com/zylisor/WifiVault/releases/latest/download/app-debug.apk",
+            UpdateManager.APK_URL
+        )
     }
 }

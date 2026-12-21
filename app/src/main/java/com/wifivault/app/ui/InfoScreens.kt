@@ -253,7 +253,7 @@ fun SettingsScreen(vm: MainViewModel) {
             ) { Text("Delete all (${records.size})") }
 
             Text(
-                "Wi-Fi Vault 2.0 · no internet permission · no ads · no tracking",
+                "Wi-Fi Vault 2.1 · internet only for app updates · no ads · no tracking",
                 style = MaterialTheme.typography.bodySmall
             )
         }

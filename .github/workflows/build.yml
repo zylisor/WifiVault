@@ -100,11 +100,19 @@ jobs:
           fi
           TAG="latest"
           TITLE="Wi-Fi Vault - latest debug APK"
-          NOTES="Automatic build of ${GITHUB_SHA}. Install this to get the newest version."
+          # The app reads this version line from the release notes to check for updates.
+          VERSION_NAME=$(sed -n 's/^[[:space:]]*versionName = "\(.*\)"/\1/p' app/build.gradle.kts | head -n 1)
+          VERSION_CODE=$(sed -n 's/^[[:space:]]*versionCode = \([0-9]*\)/\1/p' app/build.gradle.kts | head -n 1)
+          NOTES="Version: ${VERSION_NAME} (${VERSION_CODE})"
+          NOTES="${NOTES}"$'\n'"Automatic build of ${GITHUB_SHA}. Install this to get the newest version."
+          # The app reads this small file from the latest release to check for updates.
+          VERSION_JSON="$RUNNER_TEMP/version.json"
+          printf '{"versionName":"%s","versionCode":%s}\n' "$VERSION_NAME" "$VERSION_CODE" > "$VERSION_JSON"
+          cat "$VERSION_JSON"
           if gh release view "$TAG" > /dev/null 2>&1; then
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
             gh release create "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           fi
-          gh release upload "$TAG" "$APK" --clobber
+          gh release upload "$TAG" "$APK" "$VERSION_JSON" --clobber
           echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/app-debug.apk"

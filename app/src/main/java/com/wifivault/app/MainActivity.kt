@@ -15,8 +15,11 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +39,7 @@ import com.wifivault.app.ui.QrScreen
 import com.wifivault.app.ui.SavedScreen
 import com.wifivault.app.ui.ScannerScreen
 import com.wifivault.app.ui.SettingsScreen
+import com.wifivault.app.ui.UpdateScreen
 import com.wifivault.app.ui.WifiVaultTheme
 
 class MainActivity : ComponentActivity() {
@@ -102,6 +106,7 @@ class MainActivity : ComponentActivity() {
 fun WifiVaultApp(vm: MainViewModel, activity: ComponentActivity) {
     val theme by vm.theme.collectAsState()
     val bulk by vm.bulk.collectAsState()
+    val update by vm.update.collectAsState()
     val systemDark = isSystemInDarkTheme()
     val dark = when (theme) {
         "dark" -> true
@@ -145,9 +150,33 @@ fun WifiVaultApp(vm: MainViewModel, activity: ComponentActivity) {
                     is Screen.Paste -> PasteScreen(vm)
                     is Screen.Migration -> MigrationScreen(vm)
                     is Screen.PhoneSave -> PhoneSaveScreen(vm)
+                    is Screen.Update -> UpdateScreen(vm)
                     is Screen.Settings -> SettingsScreen(vm)
                 }
             }
+        }
+
+        // Shown once at app start when GitHub has a newer build, until the user taps Later.
+        val info = update.available
+        if (vm.showUpdatePopup && info != null) {
+            AlertDialog(
+                onDismissRequest = { vm.dismissUpdatePopup() },
+                title = { Text("New version available") },
+                text = {
+                    val mine = update.current?.versionName
+                    Text(
+                        "Wi-Fi Vault ${info.versionName} is on GitHub." +
+                            (if (mine != null) " You have $mine." else "") +
+                            " Update now?"
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = { vm.updateFromPopup() }) { Text("Update now") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { vm.dismissUpdatePopup() }) { Text("Later") }
+                }
+            )
         }
     }
 }

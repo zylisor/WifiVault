@@ -69,6 +69,13 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     // The plans sent to the Android dialog, so its answer can be matched back to the network names.
     var pending by remember { mutableStateOf<List<WifiConnectPlan>>(emptyList()) }
     var forgetTarget by remember { mutableStateOf<WifiRecord?>(null) }
+    // A "Save all" press may need several Android dialogs (five networks each): queue holds the
+    // batches still waiting, toLaunch the batch to open next, runTotal / runDone count the whole press.
+    var queue by remember { mutableStateOf<List<List<WifiConnectPlan>>>(emptyList()) }
+    var toLaunch by remember { mutableStateOf<List<WifiConnectPlan>?>(null) }
+    var running by remember { mutableStateOf(false) }
+    var runTotal by remember { mutableStateOf(0) }
+    var runDone by remember { mutableStateOf(0) }
 
     fun refreshPhoneSsid() {
         phoneSsid = if (hasFineLocation(context)) vm.phoneLink.currentSsid() else ""
@@ -83,14 +90,55 @@ fun PhoneSaveScreen(vm: MainViewModel) {
             val ok = PhoneSave.savedFromCodes(WifiConnector.addResultCodes(result.data), plans.size)
             val saved = plans.filterIndexed { i, _ -> ok[i] }.map { it.ssid }
             vm.markPhoneSaved(saved)
-            status = when {
-                plans.isEmpty() -> ""
-                saved.size == plans.size -> "Saved ${saved.size} of ${plans.size} network(s) on the phone."
-                saved.isEmpty() -> "Android did not save any of the ${plans.size} network(s)."
-                else -> "Saved ${saved.size} of ${plans.size} network(s). The others were not saved."
+            runDone += saved.size
+            val rest = queue
+            if (rest.isNotEmpty()) {
+                // Android accepts at most five networks in one dialog: open the next one.
+                toLaunch = rest.first()
+                queue = rest.drop(1)
+                status = "Saved $runDone of $runTotal network(s) so far..."
+            } else {
+                status = when {
+                    runTotal == 0 -> ""
+                    runDone == runTotal -> "Saved $runDone of $runTotal network(s) on the phone."
+                    runDone == 0 -> "Android did not save any of the $runTotal network(s)."
+                    else -> "Saved $runDone of $runTotal network(s). The others were not saved."
+                }
+                running = false
             }
         } else {
-            status = "Nothing was saved. The Android dialog was closed."
+            val done = runDone
+            val total = runTotal
+            queue = emptyList()
+            toLaunch = null
+            running = false
+            status = if (done > 0) {
+                "Stopped. Saved $done of $total network(s). The Android dialog was closed."
+            } else {
+                "Nothing was saved. The Android dialog was closed."
+            }
+        }
+    }
+
+    // Opens the next group of a save run in Android's add-network dialog.
+    LaunchedEffect(toLaunch) {
+        val batch = toLaunch ?: return@LaunchedEffect
+        toLaunch = null
+        val (intent, problem) = WifiConnector.addNetworksIntent(batch)
+        if (intent == null) {
+            queue = emptyList()
+            running = false
+            showToast(context, if (problem.isNotEmpty()) problem else "Could not open the Android save dialog.")
+            return@LaunchedEffect
+        }
+        pending = batch
+        try {
+            addLauncher.launch(intent)
+        } catch (e: Exception) {
+            pending = emptyList()
+            queue = emptyList()
+            running = false
+            showToast(context, "Could not open the Android save dialog.")
         }
     }
 
@@ -111,18 +159,15 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     }
 
     fun save(plans: List<WifiConnectPlan>) {
-        val (intent, problem) = WifiConnector.addNetworksIntent(plans)
-        if (intent == null) {
-            showToast(context, if (problem.isNotEmpty()) problem else "Could not open the Android save dialog.")
-            return
-        }
-        pending = plans
-        try {
-            addLauncher.launch(intent)
-        } catch (e: Exception) {
-            pending = emptyList()
-            showToast(context, "Could not open the Android save dialog.")
-        }
+        if (running) return
+        val batches = PhoneSave.batches(plans)
+        if (batches.isEmpty()) return
+        runTotal = plans.size
+        runDone = 0
+        queue = batches.drop(1)
+        running = true
+        status = ""
+        toLaunch = batches.first()
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -137,17 +182,21 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Save every Wi-Fi record from the app on your phone with one tap. Android shows " +
-                            "its own dialog once: tap Connect there and Android adds the networks to the phone.",
+                            "its own dialog for each group of five networks: tap Connect there and Android " +
+                            "adds them to the phone.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Button(
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = buckets.plans.isNotEmpty(),
+                        enabled = buckets.plans.isNotEmpty() && !running,
                         onClick = { save(buckets.plans) }
                     ) {
                         Text(
-                            if (buckets.plans.isEmpty()) "Save all Wi-Fi"
-                            else "Save all Wi-Fi (${buckets.plans.size})"
+                            when {
+                                running -> "Saving..."
+                                buckets.plans.isEmpty() -> "Save all Wi-Fi"
+                                else -> "Save all Wi-Fi (${buckets.plans.size})"
+                            }
                         )
                     }
                     if (records.isEmpty()) {

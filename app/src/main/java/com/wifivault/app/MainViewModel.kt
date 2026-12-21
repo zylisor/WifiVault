@@ -11,12 +11,15 @@ import androidx.compose.runtime.setValue
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.wifivault.app.core.AppVersion
 import com.wifivault.app.core.ImportResult
 import com.wifivault.app.core.NoteParser
 import com.wifivault.app.core.SaveResult
 import com.wifivault.app.core.SavedSort
+import com.wifivault.app.core.UpdateInfo
 import com.wifivault.app.core.VaultLogic
 import com.wifivault.app.core.WifiRecord
+import com.wifivault.app.data.UpdateManager
 import com.wifivault.app.data.VaultStore
 import com.wifivault.app.scan.ImageReader
 import com.wifivault.app.scan.WifiPhoneLink
@@ -46,6 +49,7 @@ sealed class Screen {
     data object Paste : Screen()
     data object Migration : Screen()
     data object PhoneSave : Screen()
+    data object Update : Screen()
     data object Settings : Screen()
 }
 
@@ -65,6 +69,19 @@ data class BulkState(
     val failedItems: List<FailedImage> = emptyList(),
     val running: Boolean = false,
     val finished: Boolean = false
+)
+
+/** What the "Check for Update" screen and the start popup show. */
+data class UpdateUiState(
+    val checking: Boolean = false,
+    val checked: Boolean = false,
+    val current: AppVersion? = null,
+    /** The newer build on GitHub, with the link to its APK; null when there is none. */
+    val available: UpdateInfo? = null,
+    val downloading: Boolean = false,
+    /** Download progress 0..100, or -1 when nothing is being downloaded. */
+    val progress: Int = -1,
+    val message: String = ""
 )
 
 class MainViewModel(app: Application) : AndroidViewModel(app) {
@@ -378,6 +395,124 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The user forgot this network in the phone's Wi-Fi settings. */
     fun markPhoneForgotten(ssid: String) {
         writePhoneSaved(readPhoneSaved() - ssid)
+    }
+
+    /* ---------------- app update ---------------- */
+
+    private val _update = MutableStateFlow(UpdateUiState())
+    val update: StateFlow<UpdateUiState> = _update.asStateFlow()
+
+    /** True while the start-up check found a newer build that the user has not put off. */
+    var showUpdatePopup by mutableStateOf(false)
+        private set
+
+    /** Opens the "Check for Update" screen and asks GitHub for the latest build. */
+    fun openUpdate() {
+        screen = Screen.Update
+        if (!_update.value.checking) checkForUpdate()
+    }
+
+    /** Checks GitHub for a newer build. [fromStart] also shows the popup when one is found. */
+    fun checkForUpdate(fromStart: Boolean = false) {
+        if (_update.value.checking) return
+        _update.value = _update.value.copy(checking = true, message = if (fromStart) _update.value.message else "")
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = UpdateManager.currentVersion(appContext)
+            val result = UpdateManager.check(current)
+            when (result) {
+                is UpdateManager.CheckResult.Done -> {
+                    val info = result.info
+                    _update.value = _update.value.copy(
+                        checking = false,
+                        checked = true,
+                        current = current,
+                        available = info,
+                        progress = -1,
+                        message = result.message
+                    )
+                    if (fromStart && info != null && info.versionCode > prefs.getInt("update_later_code", 0)) {
+                        showUpdatePopup = true
+                    }
+                }
+                is UpdateManager.CheckResult.Failed -> {
+                    _update.value = _update.value.copy(
+                        checking = false,
+                        checked = true,
+                        current = current,
+                        message = result.message
+                    )
+                }
+            }
+        }
+    }
+
+    /** The popup's "Later": the popup does not show again for this version. */
+    fun dismissUpdatePopup() {
+        showUpdatePopup = false
+        val code = _update.value.available?.versionCode ?: 0
+        if (code > 0) prefs.edit().putInt("update_later_code", code).apply()
+    }
+
+    /** The popup's "Update now": closes the popup, shows the Update screen and starts the download. */
+    fun updateFromPopup() {
+        showUpdatePopup = false
+        screen = Screen.Update
+        updateNow()
+    }
+
+    /**
+     * Downloads the new APK from GitHub and hands it to Android's installer. The first time,
+     * Android asks the user to allow installs from this app; the Update screen then says so,
+     * and the next tap on "Update now" opens the installer without downloading again.
+     */
+    fun updateNow() {
+        val info = _update.value.available ?: return
+        if (_update.value.downloading) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _update.value = _update.value.copy(
+                downloading = true,
+                progress = 0,
+                message = "Downloading version ${info.versionName}..."
+            )
+            val apk = UpdateManager.downloadedApk(appContext, info.versionCode) ?: run {
+                val (file, problem) = UpdateManager.downloadApk(appContext, info.apkUrl, info.versionCode) { pct ->
+                    _update.value = _update.value.copy(progress = pct)
+                }
+                if (file == null) {
+                    _update.value = _update.value.copy(
+                        downloading = false,
+                        progress = -1,
+                        message = problem
+                    )
+                    return@launch
+                }
+                file
+            }
+            _update.value = _update.value.copy(
+                downloading = false,
+                progress = 100,
+                message = "Downloaded. Opening the Android installer..."
+            )
+            withContext(Dispatchers.Main) {
+                try {
+                    if (!UpdateManager.canInstall(appContext)) {
+                        _update.value = _update.value.copy(
+                            message = "Allow \"install unknown apps\" for Wi-Fi Vault, then tap Update now again."
+                        )
+                        appContext.startActivity(UpdateManager.unknownSourcesIntent(appContext))
+                    } else {
+                        appContext.startActivity(UpdateManager.installIntent(appContext, apk))
+                    }
+                } catch (e: Exception) {
+                    _update.value = _update.value.copy(message = "Could not open the Android installer.")
+                }
+            }
+        }
+    }
+
+    init {
+        // Ask GitHub once at start-up whether a newer build exists; the popup shows on any screen.
+        checkForUpdate(fromStart = true)
     }
 
     override fun onCleared() {
