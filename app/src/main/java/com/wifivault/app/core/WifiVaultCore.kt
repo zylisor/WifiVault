@@ -1328,6 +1328,16 @@ object PhoneSave {
      */
     const val MAX_PER_DIALOG = 5
 
+    /** Android's addNetworkSuggestions status when every suggestion was stored. */
+    const val SUGGEST_SUCCESS = 0
+
+    /** Android 10's addNetworkSuggestions status when the same networks were already suggested. */
+    const val SUGGEST_DUPLICATE = 3
+
+    /** True when the addNetworkSuggestions status means every network is stored on the phone. */
+    fun suggestionsSaved(status: Int): Boolean =
+        status == SUGGEST_SUCCESS || status == SUGGEST_DUPLICATE
+
     /** Splits [plans] into lists of at most [MAX_PER_DIALOG], in the same order. */
     fun batches(plans: List<WifiConnectPlan>): List<List<WifiConnectPlan>> {
         if (plans.isEmpty()) return emptyList()

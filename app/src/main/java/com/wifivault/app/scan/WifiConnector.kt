@@ -1,6 +1,8 @@
 package com.wifivault.app.scan
 
+import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.Build
 import android.provider.Settings
@@ -65,6 +67,38 @@ object WifiConnector {
             null
         }
     }
+
+    /**
+     * Hands every network in [plans] to Android as a Wi-Fi network suggestion in ONE call, with no
+     * limit of five: the phone saves all of them and joins them on its own when they are in range.
+     * This is the only way for an app to add more than five networks at once (the add-network
+     * dialog accepts at most five). Returns Android's status code: 0 (and on Android 10 also 3,
+     * "already suggested") means every network is stored; any other value is a failure (-1 when
+     * the call could not be made).
+     */
+    fun addSuggestions(context: Context, plans: List<WifiConnectPlan>): Int {
+        if (plans.isEmpty()) return -1
+        return try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wm.addNetworkSuggestions(suggestionList(plans))
+        } catch (e: Exception) {
+            -1
+        }
+    }
+
+    /** Removes the app's suggestions for [plans]: the phone stops using those networks. */
+    fun removeSuggestions(context: Context, plans: List<WifiConnectPlan>): Int {
+        if (plans.isEmpty()) return -1
+        return try {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wm.removeNetworkSuggestions(suggestionList(plans))
+        } catch (e: Exception) {
+            -1
+        }
+    }
+
+    private fun suggestionList(plans: List<WifiConnectPlan>): List<WifiNetworkSuggestion> =
+        plans.map { suggestion(it) }
 
     private fun suggestion(plan: WifiConnectPlan): WifiNetworkSuggestion {
         val builder = WifiNetworkSuggestion.Builder().setSsid(plan.ssid)

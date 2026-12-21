@@ -158,16 +158,41 @@ fun PhoneSaveScreen(vm: MainViewModel) {
         if (link.phase == PhoneLinkState.CONNECTED) refreshPhoneSsid()
     }
 
-    fun save(plans: List<WifiConnectPlan>) {
+    /**
+     * "Save all Wi-Fi": every network goes to Android in ONE call as a Wi-Fi network suggestion, so
+     * all of them are saved with one tap (the add-network dialog accepts only five). The phone then
+     * joins those networks on its own when they are in range. When Android refuses the suggestions
+     * (for example Wi-Fi control is turned off for this app), the old way runs instead: Android's
+     * add-network dialog, five networks per dialog.
+     */
+    fun saveAll(plans: List<WifiConnectPlan>) {
         if (running) return
+        if (plans.isEmpty()) return
+        val code = WifiConnector.addSuggestions(context, plans)
+        if (PhoneSave.suggestionsSaved(code)) {
+            vm.markPhoneSaved(plans.map { it.ssid })
+            status = "Saved all ${plans.size} network(s) on the phone. Android may ask you once to " +
+                "allow Wi-Fi Vault to suggest networks: tap Allow."
+            return
+        }
         val batches = PhoneSave.batches(plans)
-        if (batches.isEmpty()) return
         runTotal = plans.size
         runDone = 0
         queue = batches.drop(1)
         running = true
         status = ""
         toLaunch = batches.first()
+    }
+
+    /** "Save on phone" on one row: Android's own add-network dialog for that one network. */
+    fun saveOne(plan: WifiConnectPlan) {
+        if (running) return
+        runTotal = 1
+        runDone = 0
+        queue = emptyList()
+        running = true
+        status = ""
+        toLaunch = listOf(plan)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -181,15 +206,17 @@ fun PhoneSaveScreen(vm: MainViewModel) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Save every Wi-Fi record from the app on your phone with one tap. Android shows " +
-                            "its own dialog for each group of five networks: tap Connect there and Android " +
-                            "adds them to the phone.",
+                        "Save every Wi-Fi record from the app on your phone with one tap. Android stores " +
+                            "all of them at once as network suggestions, and the phone joins them on its own " +
+                            "when they are in range. The first time, Android asks you once to allow Wi-Fi " +
+                            "Vault to suggest networks. If Android does not allow that, Wi-Fi Vault falls " +
+                            "back to Android's add-network dialog, five networks per dialog.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Button(
                         modifier = Modifier.fillMaxWidth(),
                         enabled = buckets.plans.isNotEmpty() && !running,
-                        onClick = { save(buckets.plans) }
+                        onClick = { saveAll(buckets.plans) }
                     ) {
                         Text(
                             when {
@@ -226,10 +253,11 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                     }
                     Text(
                         "Android does not let apps read every Wi-Fi saved on the phone, so Saved Wi-Fi here " +
-                            "means networks this app saved on the phone. Connect and Reconnect use Android's " +
-                            "network request: the phone stays on that Wi-Fi while Wi-Fi Vault asks for it, and " +
-                            "lets go when you disconnect or leave the app. Forget opens Wi-Fi settings, because " +
-                            "Android does not let apps forget a saved network.",
+                            "means networks this app saved or suggested on the phone. Connect and Reconnect use " +
+                            "Android's network request: the phone stays on that Wi-Fi while Wi-Fi Vault asks " +
+                            "for it, and lets go when you disconnect or leave the app. Wi-Fi Vault's own " +
+                            "suggested networks can be forgotten here; a network you added in Wi-Fi settings " +
+                            "must be forgotten there, because Android does not let apps forget a saved network.",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -270,7 +298,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                         UnsavedPhoneRow(
                             record = r,
                             link = link,
-                            onSave = { save(listOf(plan)) },
+                            onSave = { saveOne(plan) },
                             onConnect = { vm.phoneLink.connect(plan) },
                             onDisconnect = { vm.phoneLink.disconnect() }
                         )
@@ -308,9 +336,11 @@ fun PhoneSaveScreen(vm: MainViewModel) {
             onDismissRequest = { forgetTarget = null },
             title = { Text("Forget ${target.ssid}?") },
             text = {
-                Text(
-                    "Android does not let apps forget a saved network. Tap \"Open Wi-Fi settings\", " +
-                        "tap ${target.ssid}, then tap Forget. Come back here, then tap \"I forgot it\"."
+                                    Text(
+                    "If Wi-Fi Vault suggested this network, \"I forgot it\" removes it from the app. " +
+                        "If you added it in Wi-Fi settings, Android does not let apps forget it: tap " +
+                        "\"Open Wi-Fi settings\", tap ${target.ssid}, tap Forget, come back here, then " +
+                        "tap \"I forgot it\"."
                 )
             },
             confirmButton = {
@@ -326,7 +356,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                 Row {
                     TextButton(onClick = { forgetTarget = null }) { Text("Cancel") }
                     TextButton(onClick = {
-                        vm.markPhoneForgotten(target.ssid)
+                        vm.forgetPhoneNetwork(target)
                         forgetTarget = null
                         status = "${target.ssid} moved to Unsaved Wi-Fi."
                         refreshPhoneSsid()

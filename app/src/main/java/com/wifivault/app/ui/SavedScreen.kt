@@ -88,7 +88,17 @@ fun SavedScreen(vm: MainViewModel) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Header("Saved Wi-Fi") { vm.goBack() }
+        // Saved Wi-Fi has the same Sort button as Home, at the top right.
+        Header(
+            title = "Saved Wi-Fi",
+            actions = {
+                SortMenuButton(sort = sort, reversed = reversed) { mode, rev ->
+                    vm.setSavedSort(mode, rev)
+                    // A new order makes the old scroll position meaningless: start at the top.
+                    scope.launch { vm.savedListState.scrollToItem(0) }
+                }
+            }
+        ) { vm.goBack() }
 
         Column(
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -117,35 +127,6 @@ fun SavedScreen(vm: MainViewModel) {
                 Spacer(modifier = Modifier.width(12.dp))
                 Text("${shown.size} of ${records.size}", style = MaterialTheme.typography.bodyMedium)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Sort:", style = MaterialTheme.typography.bodyMedium)
-                Spacer(modifier = Modifier.width(8.dp))
-                val azSelected = sort == SavedSort.AZ
-                FilterChip(
-                    selected = azSelected,
-                    onClick = {
-                        vm.chooseSavedSort(SavedSort.AZ)
-                        // A new order makes the old scroll position meaningless: start at the top.
-                        scope.launch { vm.savedListState.scrollToItem(0) }
-                    },
-                    label = { Text(if (!azSelected) "A–Z" else if (reversed) "Z–A ↓" else "A–Z ↑") }
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                FilterChip(
-                    selected = !azSelected,
-                    onClick = {
-                        vm.chooseSavedSort(SavedSort.TIME)
-                        scope.launch { vm.savedListState.scrollToItem(0) }
-                    },
-                    label = {
-                        Text(if (azSelected) "Time" else if (reversed) "Time: Oldest ↑" else "Time: Newest ↓")
-                    }
-                )
-            }
-            Text(
-                "Tap the chosen sort again to reverse it.",
-                style = MaterialTheme.typography.bodySmall
-            )
             Button(
                 onClick = { openDetail(UUID.randomUUID().toString()) },
                 modifier = Modifier.fillMaxWidth()
@@ -188,18 +169,18 @@ private fun RecordRow(record: WifiRecord, onOpen: () -> Unit, onStar: () -> Unit
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.Top
         ) {
+            // Clean row: only the network name and when it was saved. No password, WPS or MAC
+            // lines here; tap the row to see the full record.
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (record.ssid.isBlank()) "(no name)" else record.ssid,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                if (record.pass.isNotBlank()) Text("PASS: ${record.pass}")
-                if (record.wps.isNotBlank()) Text("WPS: ${record.wps}")
-                if (record.mac.isNotBlank()) Text("MAC: ${record.mac}")
                 Text(
                     "${record.source} · ${formatTime(record.timestamp)}",
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             TextButton(onClick = onStar) { Text(if (record.favorite) "★" else "☆") }

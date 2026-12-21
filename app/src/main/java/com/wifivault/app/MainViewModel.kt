@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.wifivault.app.core.AppVersion
 import com.wifivault.app.core.ImportResult
 import com.wifivault.app.core.NoteParser
+import com.wifivault.app.core.PhoneSave
 import com.wifivault.app.core.SaveResult
 import com.wifivault.app.core.SavedSort
 import com.wifivault.app.core.UpdateInfo
@@ -22,6 +23,7 @@ import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.data.UpdateManager
 import com.wifivault.app.data.VaultStore
 import com.wifivault.app.scan.ImageReader
+import com.wifivault.app.scan.WifiConnector
 import com.wifivault.app.scan.WifiPhoneLink
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -139,6 +141,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateSavedOnlyFavorites(value: Boolean) {
         savedOnlyFavorites = value
+    }
+
+    /** The search text of the Home list (it searches the network name only). */
+    var homeQuery: String by mutableStateOf("")
+        private set
+
+    fun updateHomeQuery(value: String) {
+        homeQuery = value
+    }
+
+    /** True while the user picks records on the Home list with "Select all". */
+    var homeSelecting: Boolean by mutableStateOf(false)
+        private set
+
+    /** The ids of the records selected on the Home list. */
+    var homeSelected: Set<String> by mutableStateOf(emptySet())
+        private set
+
+    /** "Select all": turns on selection on the Home list and selects [ids]. */
+    fun startHomeSelection(ids: Collection<String>) {
+        homeSelecting = true
+        homeSelected = ids.toSet()
+    }
+
+    fun setHomeSelected(ids: Collection<String>) {
+        homeSelected = ids.toSet()
+    }
+
+    fun toggleHomeSelected(id: String) {
+        homeSelected = if (id in homeSelected) homeSelected - id else homeSelected + id
+    }
+
+    /** "Done" or Back: leaves the selection and selects nothing. */
+    fun exitHomeSelection() {
+        homeSelecting = false
+        homeSelected = emptySet()
     }
 
     /** Set when a record is opened FROM the list, read once when the list comes back. */
@@ -332,6 +370,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             .apply()
     }
 
+    /**
+     * Sets the exact order picked in the Sort menu of Home / Saved Wi-Fi: A-Z or Time, in the
+     * normal or the turned-around direction. Only changes how the lists are shown.
+     */
+    fun setSavedSort(value: String, reversed: Boolean) {
+        savedSort = SavedSort.normalize(value)
+        savedSortReversed = reversed
+        prefs.edit()
+            .putString("saved_sort", savedSort)
+            .putBoolean("saved_sort_reversed", savedSortReversed)
+            .apply()
+    }
+
     /* ---------------- saving to disk ---------------- */
 
     suspend fun saveNow() {
@@ -392,6 +443,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         persist()
     }
 
+    /** Deletes every record whose id is in [ids] (the Delete button of the Home selection). */
+    fun deleteRecords(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        synchronized(lock) {
+            _records.value = _records.value.filter { it.id !in ids }
+        }
+        persist()
+    }
+
     fun deleteAll() {
         synchronized(lock) { _records.value = emptyList() }
         persist()
@@ -443,6 +503,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The user forgot this network in the phone's Wi-Fi settings. */
     fun markPhoneForgotten(ssid: String) {
         writePhoneSaved(readPhoneSaved() - ssid)
+    }
+
+    /**
+     * "I forgot it" on the One-Click Save screen: removes Wi-Fi Vault's own suggestion for the
+     * network (if it was saved that way) and moves the name back to Unsaved Wi-Fi.
+     */
+    fun forgetPhoneNetwork(record: WifiRecord) {
+        val plan = PhoneSave.plan(record).plan
+        if (plan != null) WifiConnector.removeSuggestions(appContext, listOf(plan))
+        markPhoneForgotten(record.ssid)
     }
 
     /* ---------------- app update ---------------- */

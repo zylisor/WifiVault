@@ -2708,6 +2708,23 @@ class CoreTest {
         assertTrue(PhoneSave.batches(emptyList()).isEmpty())
     }
 
+    @Test
+    fun phoneSave_suggestionsCountAsSavedOnlyOnSuccessOrDuplicate() {
+        // Values of WifiManager.STATUS_NETWORK_SUGGESTIONS_SUCCESS / _ERROR_ADD_DUPLICATE.
+        assertEquals(0, PhoneSave.SUGGEST_SUCCESS)
+        assertEquals(3, PhoneSave.SUGGEST_DUPLICATE)
+        assertTrue(PhoneSave.suggestionsSaved(PhoneSave.SUGGEST_SUCCESS))
+        assertTrue(PhoneSave.suggestionsSaved(PhoneSave.SUGGEST_DUPLICATE))
+        // Any other answer from Android (not allowed, too many, invalid, internal, or -1 when the
+        // call itself failed) means the networks are not saved.
+        assertFalse(PhoneSave.suggestionsSaved(1))
+        assertFalse(PhoneSave.suggestionsSaved(2))
+        assertFalse(PhoneSave.suggestionsSaved(4))
+        assertFalse(PhoneSave.suggestionsSaved(6))
+        assertFalse(PhoneSave.suggestionsSaved(7))
+        assertFalse(PhoneSave.suggestionsSaved(-1))
+    }
+
     // ---------- app update check (AppUpdate / UpdateManager) ----------
 
     @Test

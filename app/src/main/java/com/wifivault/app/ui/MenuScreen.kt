@@ -1,6 +1,8 @@
 package com.wifivault.app.ui
 
 import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,15 +11,26 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,44 +41,60 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.Screen
+import com.wifivault.app.core.NoteParser
+import com.wifivault.app.core.SavedSort
 import com.wifivault.app.core.WifiRecord
 
 /**
- * Home: the vault list itself (network name, password and Copy for every record), the "⋮" menu
- * that opens every other screen of the app, and the Scan QR code button at the bottom.
- * Every entry of the old menu is still in the "⋮" menu and opens the same screen as before.
+ * Home (the main screen): the vault list itself (network name, password and Copy for every
+ * record). The three-line menu button at the top LEFT opens the same menu as before (View profile,
+ * Saved Wi-Fi, Scan nearby networks, QR scanner, Screenshot import, One-click save, Copy all to
+ * note, Import from note, Move to a new phone, Settings). Below the title there is a search box,
+ * a Sort button and a Select all button; the small Scan QR code button sits at the bottom right.
  */
 @Composable
 fun MenuScreen(vm: MainViewModel) {
+    val context = LocalContext.current
     val records by vm.records.collectAsState()
     val name by vm.profileName.collectAsState()
     val hide by vm.hidePasswords.collectAsState()
+    val query = vm.homeQuery
+    val sort = vm.savedSort
+    val reversed = vm.savedSortReversed
+    val selecting = vm.homeSelecting
+    val selected = vm.homeSelected
     var menuOpen by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    // Search first, then the chosen order: the order applies to the list that is shown.
+    val shown = remember(records, query, sort, reversed) {
+        val q = query.trim().lowercase()
+        val filtered = if (q.isEmpty()) records else records.filter { it.ssid.lowercase().contains(q) }
+        SavedSort.sort(filtered, sort, reversed)
+    }
+
+    // Back leaves the selection instead of closing the app.
+    BackHandler(enabled = selecting) { vm.exitHomeSelection() }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 8.dp, top = 10.dp),
+                .padding(start = 8.dp, end = 16.dp, top = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Wi-Fi Vault", style = MaterialTheme.typography.headlineMedium)
-                Text(
-                    "${records.size} saved networks",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
             Box {
-                TextButton(onClick = { menuOpen = true }) {
-                    Text("⋮", style = MaterialTheme.typography.headlineMedium)
-                }
+                TextButton(
+                    onClick = { menuOpen = true },
+                    contentPadding = PaddingValues(10.dp)
+                ) { HamburgerIcon() }
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false }
@@ -122,68 +151,243 @@ fun MenuScreen(vm: MainViewModel) {
                     )
                 }
             }
-        }
-
-        if (records.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text("Nothing saved yet", style = MaterialTheme.typography.titleMedium)
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    "Open the ⋮ menu to scan nearby Wi-Fi, scan a QR code or import a screenshot, " +
-                        "or tap Scan QR code below.",
+                    "Wi-Fi Vault",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    if (records.size == 1) "1 saved network" else "${records.size} saved networks",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 6.dp)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-        } else {
-            LazyColumn(
+        }
+
+        if (records.isNotEmpty()) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { vm.updateHomeQuery(it) },
+                placeholder = { Text("Search networks") },
+                singleLine = true,
+                shape = MaterialTheme.shapes.medium,
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(16.dp)
-            ) {
-                items(records, key = { it.id }) { r ->
-                    HomeRecordCard(
-                        record = r,
-                        hidePassword = hide,
-                        onOpen = { vm.openDetailFromHome(r.id) }
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp)
+            )
+            if (selecting) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${selected.size} selected",
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
                     )
+                    TextButton(onClick = {
+                        val ids = shown.map { it.id }
+                        vm.setHomeSelected(if (selected.size == ids.size && ids.isNotEmpty()) emptyList() else ids)
+                    }) {
+                        Text(if (selected.size == shown.size && shown.isNotEmpty()) "Clear all" else "Select all")
+                    }
+                    TextButton(onClick = { vm.exitHomeSelection() }) { Text("Done") }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 8.dp, end = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SortMenuButton(
+                        sort = sort,
+                        reversed = reversed,
+                        modifier = Modifier.weight(1f)
+                    ) { mode, rev -> vm.setSavedSort(mode, rev) }
+                    OutlinedButton(
+                        enabled = shown.isNotEmpty(),
+                        onClick = { vm.startHomeSelection(shown.map { it.id }) }
+                    ) { Text("Select all") }
                 }
             }
         }
 
-        Button(
+        Box(
             modifier = Modifier
+                .weight(1f)
                 .fillMaxWidth()
-                .padding(16.dp),
-            onClick = { vm.screen = Screen.Qr }
-        ) { Text("Scan QR code") }
+        ) {
+            if (shown.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        if (records.isEmpty()) "Nothing saved yet" else "No networks match your search",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        if (records.isEmpty()) {
+                            "Open the ☰ menu to scan nearby Wi-Fi, scan a QR code or import a " +
+                                "screenshot, or tap Scan QR code."
+                        } else {
+                            "Try another name."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = if (selecting) 16.dp else 88.dp
+                    )
+                ) {
+                    items(shown, key = { it.id }) { r ->
+                        HomeRecordCard(
+                            record = r,
+                            hidePassword = hide,
+                            selecting = selecting,
+                            selected = r.id in selected,
+                            onOpen = { vm.openDetailFromHome(r.id) },
+                            onToggle = { vm.toggleHomeSelected(r.id) }
+                        )
+                    }
+                }
+            }
+
+            // The small Scan QR code button, at the right bottom.
+            if (!selecting && records.isNotEmpty()) {
+                ExtendedFloatingActionButton(
+                    text = { Text("Scan QR code", style = MaterialTheme.typography.labelLarge) },
+                    icon = {},
+                    onClick = { vm.screen = Screen.Qr },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(16.dp)
+                        .height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                )
+            }
+        }
+
+        if (selecting) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    enabled = selected.isNotEmpty(),
+                    onClick = {
+                        val picked = records.filter { it.id in selected }
+                        if (picked.isEmpty()) {
+                            showToast(context, "Nothing is selected.")
+                        } else {
+                            copyText(context, NoteParser.formatAll(picked))
+                            showToast(context, "Copied ${picked.size} network(s).")
+                        }
+                    }
+                ) { Text("Copy") }
+                Button(
+                    modifier = Modifier.weight(1f),
+                    enabled = selected.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    onClick = { confirmDelete = true }
+                ) { Text("Delete") }
+            }
+        }
+    }
+
+    if (confirmDelete) {
+        val count = selected.size
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("Delete $count selected network(s)?") },
+            text = { Text("This cannot be undone.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.deleteRecords(selected)
+                    vm.exitHomeSelection()
+                    confirmDelete = false
+                    showToast(context, "Deleted $count network(s).")
+                }) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+/** The three-line (hamburger) menu icon: three short rounded lines, drawn without any icon library. */
+@Composable
+private fun HamburgerIcon() {
+    val color = MaterialTheme.colorScheme.onSurface
+    Canvas(modifier = Modifier.size(24.dp)) {
+        val stroke = 2.4.dp.toPx()
+        val w = size.width
+        val h = size.height
+        val gap = h / 5f
+        for (i in -1..1) {
+            val y = h / 2f + i * gap
+            drawLine(color, Offset(w * 0.12f, y), Offset(w * 0.88f, y), strokeWidth = stroke, cap = StrokeCap.Round)
+        }
     }
 }
 
 /** One network on the home screen: name, password (masked when the setting is on) and Copy. */
 @Composable
-private fun HomeRecordCard(record: WifiRecord, hidePassword: Boolean, onOpen: () -> Unit) {
+private fun HomeRecordCard(
+    record: WifiRecord,
+    hidePassword: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onToggle: () -> Unit
+) {
     val context = LocalContext.current
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onOpen)
+            .clickable { if (selecting) onToggle() else onOpen() },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                .padding(
+                    start = if (selecting) 6.dp else 16.dp,
+                    end = 6.dp,
+                    top = 10.dp,
+                    bottom = 10.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            if (selecting) {
+                Checkbox(checked = selected, onCheckedChange = { onToggle() })
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = if (record.ssid.isBlank()) "(no name)" else record.ssid,
@@ -200,7 +404,9 @@ private fun HomeRecordCard(record: WifiRecord, hidePassword: Boolean, onOpen: ()
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            TextButton(onClick = { copyPassword(context, record) }) { Text("Copy") }
+            if (!selecting) {
+                TextButton(onClick = { copyPassword(context, record) }) { Text("Copy") }
+            }
         }
     }
 }
