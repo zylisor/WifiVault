@@ -153,8 +153,8 @@ private fun ReviewSection(vm: MainViewModel, title: String, hint: String, items:
 @Composable
 private fun FailedImageRow(vm: MainViewModel, item: FailedImage) {
     val context = LocalContext.current
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Card(modifier = Modifier.fillMaxWidth().vaultCardBorder()) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(item.name, style = MaterialTheme.typography.bodyMedium)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = {

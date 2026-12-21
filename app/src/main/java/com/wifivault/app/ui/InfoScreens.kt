@@ -181,12 +181,8 @@ fun SettingsScreen(vm: MainViewModel) {
                 subtitle = "Uses internet only for this check"
             ) { vm.openUpdate() }
 
-            Text(
-                "Automatic backup",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 8.dp)
-            )
-            Card(modifier = Modifier.fillMaxWidth()) {
+            SectionLabel("Automatic backup")
+            Card(modifier = Modifier.fillMaxWidth().vaultCardBorder()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -236,11 +232,7 @@ fun SettingsScreen(vm: MainViewModel) {
                 }
             }
 
-            Text(
-                "Restore from a backup",
-                style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 8.dp)
-            )
+            SectionLabel("Restore from a backup")
             if (folderLabel == "Not chosen yet") {
                 Text(
                     "Choose a backup folder above first.",
@@ -266,8 +258,9 @@ fun SettingsScreen(vm: MainViewModel) {
             ) { confirmDelete = true }
 
             Text(
-                "Wi-Fi Vault 2.3 · internet only for app updates · no ads · no tracking",
-                style = MaterialTheme.typography.bodySmall
+                "Wi-Fi Vault 2.4 · internet only for app updates · no ads · no tracking",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }

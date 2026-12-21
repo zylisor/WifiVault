@@ -79,8 +79,8 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Run the unit tests (a failure here does not stop the APK)
-        continue-on-error: true
+      # A failing test now stops the release: no release is published with broken core logic.
+      - name: Run the unit tests
         run: gradle testDebugUnitTest --stacktrace
 
       # Puts the APK on a GitHub Release tagged "latest", which gives one fixed link that

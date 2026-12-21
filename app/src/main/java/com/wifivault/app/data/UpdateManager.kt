@@ -35,6 +35,13 @@ object UpdateManager {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 20_000
 
+    /** The version file is a few dozen bytes; never read more than this from GitHub. */
+    private const val MAX_VERSION_CHARS = 16_384
+
+    /** A safety cap for the update download (the real APK is about 62 MB). */
+    private const val MAX_APK_BYTES = 300L * 1024 * 1024
+    private const val TOO_LARGE_MESSAGE = "The update file on GitHub is too large."
+
     const val OFFLINE_MESSAGE =
         "Could not reach GitHub. Check the internet connection and try again."
     const val NOT_PUBLIC_MESSAGE =
@@ -119,6 +126,11 @@ object UpdateManager {
                     return Pair(null, "The download failed (code $code). Try again.")
                 }
                 val total = c.contentLengthLong
+                if (total > MAX_APK_BYTES) {
+                    part.delete()
+                    return Pair(null, TOO_LARGE_MESSAGE)
+                }
+                var tooBig = false
                 c.inputStream.use { input ->
                     part.outputStream().use { output ->
                         val buf = ByteArray(64 * 1024)
@@ -127,8 +139,12 @@ object UpdateManager {
                         while (true) {
                             val n = input.read(buf)
                             if (n < 0) break
-                            output.write(buf, 0, n)
                             done += n
+                            if (done > MAX_APK_BYTES) {
+                                tooBig = true
+                                break
+                            }
+                            output.write(buf, 0, n)
                             if (total > 0) {
                                 val pct = ((done * 100) / total).toInt().coerceIn(0, 100)
                                 if (pct != lastPct) {
@@ -138,6 +154,10 @@ object UpdateManager {
                             }
                         }
                     }
+                }
+                if (tooBig) {
+                    part.delete()
+                    return Pair(null, TOO_LARGE_MESSAGE)
                 }
             } finally {
                 c.disconnect()
@@ -225,7 +245,17 @@ object UpdateManager {
         try {
             val code = c.responseCode
             val stream = if (code in 200..299) c.inputStream else c.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            // The version file is tiny; read at most MAX_VERSION_CHARS so a bad answer cannot fill memory.
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                val sb = StringBuilder()
+                val buf = CharArray(4096)
+                while (sb.length < MAX_VERSION_CHARS) {
+                    val n = reader.read(buf, 0, minOf(buf.size, MAX_VERSION_CHARS - sb.length))
+                    if (n < 0) break
+                    sb.append(buf, 0, n)
+                }
+                sb.toString()
+            } ?: ""
             return Pair(code, text)
         } finally {
             c.disconnect()

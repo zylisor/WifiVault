@@ -193,22 +193,34 @@ fun ScannerScreen(vm: MainViewModel) {
             contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp)
         ) {
             items(items) { item ->
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(modifier = Modifier.fillMaxWidth().vaultCardBorder()) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
                             Text(
                                 text = if (item.ssid.isBlank()) "(hidden network)" else item.ssid,
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            Text("MAC: ${item.bssid}")
-                            Text("Signal: ${item.level} dBm")
-                            Text("Channel ${item.channel} · ${item.frequency} MHz")
-                            Text("Security: ${item.security}")
-                            Text(if (item.wps) "WPS: supported (no PIN is shown)" else "WPS: not listed")
+                            val detail = MaterialTheme.colorScheme.onSurfaceVariant
+                            Text("MAC: ${item.bssid}", style = MaterialTheme.typography.bodySmall, color = detail)
+                            Text("Signal: ${item.level} dBm", style = MaterialTheme.typography.bodySmall, color = detail)
+                            Text(
+                                "Channel ${item.channel} · ${item.frequency} MHz",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = detail
+                            )
+                            Text("Security: ${item.security}", style = MaterialTheme.typography.bodySmall, color = detail)
+                            Text(
+                                if (item.wps) "WPS: supported (no PIN is shown)" else "WPS: not listed",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = detail
+                            )
                         }
                         OutlinedButton(
                             enabled = !added.contains(item.bssid),

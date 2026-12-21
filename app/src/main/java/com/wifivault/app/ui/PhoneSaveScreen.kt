@@ -237,7 +237,13 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
-                    if (status.isNotEmpty()) Text(status, style = MaterialTheme.typography.bodyMedium)
+                    if (status.isNotEmpty()) {
+                        Text(
+                            status,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     if (link.message.isNotEmpty()) Text(link.message, style = MaterialTheme.typography.bodyMedium)
                     if (!hasLocation) {
                         OutlinedButton(onClick = {
@@ -311,7 +317,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                 item { EmptyLine("No unrecognized records.") }
             } else {
                 items(buckets.unrecognized, key = { "unknown-" + it.record.id }) { u ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    Card(modifier = Modifier.fillMaxWidth().vaultCardBorder()) {
                         Column(
                             modifier = Modifier.padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -371,8 +377,9 @@ fun PhoneSaveScreen(vm: MainViewModel) {
 private fun SectionTitle(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.titleMedium,
-        modifier = Modifier.padding(top = 8.dp)
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 2.dp)
     )
 }
 
@@ -395,9 +402,9 @@ private fun SavedPhoneRow(
     val mine = link.ssid == record.ssid
     val connectedHere = mine && link.phase == PhoneLinkState.CONNECTED
     val connectingHere = mine && link.phase == PhoneLinkState.CONNECTING
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth().vaultCardBorder()) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
@@ -405,7 +412,13 @@ private fun SavedPhoneRow(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
-            if (record.pass.isNotBlank()) Text("PASS: ${record.pass}")
+            if (record.pass.isNotBlank()) {
+                Text(
+                    "PASS: ${record.pass}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (connectedHere) Text("Connected from this app", style = MaterialTheme.typography.bodySmall)
             if (connectingHere) Text("Connecting...", style = MaterialTheme.typography.bodySmall)
             if (!connectedHere && phoneSsid.isNotEmpty() && phoneSsid == record.ssid) {
@@ -453,9 +466,9 @@ private fun UnsavedPhoneRow(
     val mine = link.ssid == record.ssid
     val connectedHere = mine && link.phase == PhoneLinkState.CONNECTED
     val connectingHere = mine && link.phase == PhoneLinkState.CONNECTING
-    Card(modifier = Modifier.fillMaxWidth()) {
+    Card(modifier = Modifier.fillMaxWidth().vaultCardBorder()) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
@@ -463,7 +476,13 @@ private fun UnsavedPhoneRow(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
-            if (record.pass.isNotBlank()) Text("PASS: ${record.pass}")
+            if (record.pass.isNotBlank()) {
+                Text(
+                    "PASS: ${record.pass}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             if (connectedHere) Text("Connected from this app", style = MaterialTheme.typography.bodySmall)
             if (connectingHere) Text("Connecting...", style = MaterialTheme.typography.bodySmall)
             Row(

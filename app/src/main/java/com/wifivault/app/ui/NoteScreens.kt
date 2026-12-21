@@ -86,12 +86,17 @@ fun CopyAllScreen(vm: MainViewModel) {
                 }
             ) { Text("Copy All") }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedButton(
+                    modifier = Modifier.weight(1f),
                     enabled = records.isNotEmpty(),
                     onClick = { txtLauncher.launch("wifi-vault-${fileStamp()}.txt") }
                 ) { Text("Save .txt file") }
                 OutlinedButton(
+                    modifier = Modifier.weight(1f),
                     enabled = records.isNotEmpty(),
                     onClick = { csvLauncher.launch("wifi-vault-${fileStamp()}.csv") }
                 ) { Text("Save .csv file") }

@@ -7,10 +7,13 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -35,29 +39,51 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** The "‹ Back" button and title shown at the top of every screen, with room for a button at the right. */
+/** A hairline border that makes a white card stand out softly on the page. */
+@Composable
+fun Modifier.vaultCardBorder(): Modifier =
+    border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), MaterialTheme.shapes.medium)
+
+/** A small coloured heading above a group of rows (Profile, Settings). */
+@Composable
+fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = modifier.padding(start = 4.dp, top = 8.dp, bottom = 2.dp)
+    )
+}
+
+/** The "‹ Back" button, the title and room for a button at the right, with a soft line under it. */
 @Composable
 fun Header(
     title: String,
     actions: @Composable RowScope.() -> Unit = {},
     onBack: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Start
-    ) {
-        TextButton(onClick = onBack) { Text("‹ Back", style = MaterialTheme.typography.titleMedium) }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
             modifier = Modifier
-                .weight(1f)
-                .padding(start = 2.dp)
-        )
-        actions()
+                .fillMaxWidth()
+                .padding(start = 8.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start
+        ) {
+            TextButton(
+                onClick = onBack,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+            ) { Text("‹ Back", style = MaterialTheme.typography.labelLarge) }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = 2.dp)
+            )
+            actions()
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
     }
 }
 
@@ -82,9 +108,10 @@ fun SortMenuButton(
         else -> "Sort: Newest"
     }
     Box(modifier = modifier) {
-        TextButton(onClick = { open = true }) {
-            Text("$label ▾", style = MaterialTheme.typography.labelLarge)
-        }
+        TextButton(
+            onClick = { open = true },
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+        ) { Text("$label ▾", style = MaterialTheme.typography.labelLarge) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             val options = listOf(
                 Triple("Newest first", SavedSort.TIME, false),
@@ -124,7 +151,8 @@ fun SettingRow(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (clickable) Modifier.clickable(onClick = onClick!!) else Modifier)
+            .then(if (clickable) Modifier.clickable(onClick = onClick!!) else Modifier),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
     ) {
         Row(
             modifier = Modifier
@@ -158,7 +186,7 @@ fun SettingRow(
                 Text(
                     text = "›",
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = MaterialTheme.colorScheme.outline,
                     modifier = Modifier.padding(start = 6.dp)
                 )
             }
@@ -176,11 +204,14 @@ fun SettingSwitchRow(
     enabled: Boolean = true,
     onChange: (Boolean) -> Unit
 ) {
-    Card(modifier = modifier.fillMaxWidth()) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {

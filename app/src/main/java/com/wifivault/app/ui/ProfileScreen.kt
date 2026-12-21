@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -30,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -44,6 +47,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wifivault.app.MainViewModel
 import com.wifivault.app.Screen
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
@@ -90,12 +95,18 @@ fun ProfileScreen(vm: MainViewModel) {
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                ProfileAvatar(
-                    name = name,
-                    photoUri = photo,
-                    size = 96.dp,
-                    textStyle = MaterialTheme.typography.headlineLarge
-                )
+                Box(
+                    modifier = Modifier
+                        .border(3.dp, MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                        .padding(5.dp)
+                ) {
+                    ProfileAvatar(
+                        name = name,
+                        photoUri = photo,
+                        size = 96.dp,
+                        textStyle = MaterialTheme.typography.headlineLarge
+                    )
+                }
                 Text(name, style = MaterialTheme.typography.headlineSmall)
                 Text(
                     "Stored only on this phone",
@@ -104,11 +115,16 @@ fun ProfileScreen(vm: MainViewModel) {
                 )
             }
 
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                )
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(16.dp),
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -190,8 +206,13 @@ fun ProfileAvatar(
     textStyle: TextStyle = MaterialTheme.typography.titleMedium
 ) {
     val context = LocalContext.current
-    val bitmap = remember(photoUri) {
-        if (photoUri.isBlank()) null else decodeAvatar(context, Uri.parse(photoUri))
+    // The photo is decoded in the background, so a big picture never makes the screen stutter.
+    val bitmap by produceState<ImageBitmap?>(initialValue = null, photoUri) {
+        value = if (photoUri.isBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) { decodeAvatar(context.applicationContext, Uri.parse(photoUri)) }
+        }
     }
     Box(
         modifier = Modifier
@@ -200,9 +221,10 @@ fun ProfileAvatar(
             .background(MaterialTheme.colorScheme.primaryContainer),
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
+        val avatar = bitmap
+        if (avatar != null) {
             Image(
-                bitmap = bitmap,
+                bitmap = avatar,
                 contentDescription = "Profile photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

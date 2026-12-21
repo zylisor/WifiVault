@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -58,6 +59,8 @@ import com.wifivault.app.core.Sources
 import com.wifivault.app.core.WifiQr
 import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.scan.QrImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val qrColorNames = listOf("Black", "Blue", "Green", "Red")
 private val qrColorValues = listOf("#000000", "#0D47A1", "#1B5E20", "#B71C1C")
@@ -308,13 +311,25 @@ fun DetailScreen(vm: MainViewModel, id: String) {
 @Composable
 private fun SourceImage(uri: Uri, name: String, isNew: Boolean) {
     val context = LocalContext.current
-    val picture = remember(uri) { decodePicture(context, uri) }
+    // The picture is decoded in the background, so opening a record never stutters on the UI thread.
+    var loaded by remember(uri) { mutableStateOf(false) }
+    val picture by produceState<ImageBitmap?>(initialValue = null, uri) {
+        value = withContext(Dispatchers.IO) { decodePicture(context.applicationContext, uri) }
+        loaded = true
+    }
 
     Text(
         if (name.isNotBlank()) "Source image: $name" else "Source image",
         style = MaterialTheme.typography.titleSmall
     )
-    if (picture == null) {
+    val bmp = picture
+    if (!loaded) {
+        Text(
+            "Loading picture...",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    } else if (bmp == null) {
         Text("Image source deleted", style = MaterialTheme.typography.bodyMedium)
         Text(
             "The picture this record was read from is no longer on the phone. " +
@@ -357,7 +372,7 @@ private fun SourceImage(uri: Uri, name: String, isNew: Boolean) {
                 }
         ) {
             Image(
-                bitmap = picture,
+                bitmap = bmp,
                 contentDescription = "The picture this record was read from",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier

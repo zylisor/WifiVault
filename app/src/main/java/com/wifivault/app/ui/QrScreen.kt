@@ -285,7 +285,7 @@ private fun ResultCard(vm: MainViewModel, found: Found, onDone: () -> Unit) {
         WifiCard(vm = vm, record = record, qr = wifi, type = wifi.typeLabel(), hidden = wifi.hidden, onDone = onDone)
         return
     }
-    Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+    Card(modifier = Modifier.fillMaxWidth().padding(16.dp).vaultCardBorder()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -329,7 +329,7 @@ private fun OcrListCard(vm: MainViewModel, records: List<WifiRecord>, onDone: ()
     val context = LocalContext.current
     val pressed = remember(records) { BooleanArray(1) }
     var savedMessage by remember(records) { mutableStateOf<String?>(null) }
-    Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+    Card(modifier = Modifier.fillMaxWidth().padding(16.dp).vaultCardBorder()) {
         Column(
             modifier = Modifier
                 .heightIn(max = 420.dp)
@@ -402,7 +402,7 @@ private fun WifiCard(
         }
     }
 
-    Card(modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+    Card(modifier = Modifier.fillMaxWidth().padding(16.dp).vaultCardBorder()) {
         Column(
             modifier = Modifier.padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)

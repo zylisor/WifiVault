@@ -107,7 +107,6 @@ class MainActivity : ComponentActivity() {
 fun WifiVaultApp(vm: MainViewModel, activity: ComponentActivity) {
     val theme by vm.theme.collectAsState()
     val bulk by vm.bulk.collectAsState()
-    val update by vm.update.collectAsState()
     val systemDark = isSystemInDarkTheme()
     val dark = when (theme) {
         "dark" -> true
@@ -159,26 +158,33 @@ fun WifiVaultApp(vm: MainViewModel, activity: ComponentActivity) {
         }
 
         // Shown once at app start when GitHub has a newer build, until the user taps Later.
-        val info = update.available
-        if (vm.showUpdatePopup && info != null) {
-            AlertDialog(
-                onDismissRequest = { vm.dismissUpdatePopup() },
-                title = { Text("New version available") },
-                text = {
-                    val mine = update.current?.versionName
-                    Text(
-                        "Wi-Fi Vault ${info.versionName} is on GitHub." +
-                            (if (mine != null) " You have $mine." else "") +
-                            " Update now?"
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = { vm.updateFromPopup() }) { Text("Update now") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { vm.dismissUpdatePopup() }) { Text("Later") }
-                }
-            )
-        }
+        // It is its own small composable, so a download's progress does not redraw the whole app.
+        UpdatePopup(vm)
+    }
+}
+
+@Composable
+private fun UpdatePopup(vm: MainViewModel) {
+    val update by vm.update.collectAsState()
+    val info = update.available
+    if (vm.showUpdatePopup && info != null) {
+        AlertDialog(
+            onDismissRequest = { vm.dismissUpdatePopup() },
+            title = { Text("New version available") },
+            text = {
+                val mine = update.current?.versionName
+                Text(
+                    "Wi-Fi Vault ${info.versionName} is on GitHub." +
+                        (if (mine != null) " You have $mine." else "") +
+                        " Update now?"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.updateFromPopup() }) { Text("Update now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissUpdatePopup() }) { Text("Later") }
+            }
+        )
     }
 }

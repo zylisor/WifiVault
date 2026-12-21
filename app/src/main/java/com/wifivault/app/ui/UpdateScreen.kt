@@ -62,10 +62,10 @@ fun UpdateScreen(vm: MainViewModel) {
             }
             val info = state.available
             if (info != null) {
-                Card(modifier = Modifier.fillMaxWidth()) {
+                Card(modifier = Modifier.fillMaxWidth().vaultCardBorder()) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             "New version ${info.versionName} (build ${info.versionCode})",
