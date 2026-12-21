@@ -89,20 +89,20 @@ fun MenuScreen(vm: MainViewModel) {
     BackHandler(enabled = selecting) { vm.exitHomeSelection() }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 2.dp)
         ) {
-            Box {
+            Box(modifier = Modifier.align(Alignment.CenterStart)) {
                 TextButton(
                     onClick = { menuOpen = true },
                     contentPadding = PaddingValues(10.dp)
                 ) { HamburgerIcon() }
                 DropdownMenu(
                     expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false }
+                    onDismissRequest = { menuOpen = false },
+                    modifier = Modifier.width(330.dp)
                 ) {
                     DropdownMenuItem(
                         text = {
@@ -156,18 +156,25 @@ fun MenuScreen(vm: MainViewModel) {
                     )
                 }
             }
-            VaultLogo(size = 30.dp)
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "Wi-Fi Vault",
-                    style = MaterialTheme.typography.headlineSmall
-                )
-                Text(
-                    if (records.size == 1) "1 saved network" else "${records.size} saved networks",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 48.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                VaultLogo(size = 30.dp)
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "Wi-Fi Vault",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        if (records.size == 1) "1 saved network" else "${records.size} saved networks",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
