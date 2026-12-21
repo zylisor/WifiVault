@@ -102,7 +102,7 @@ fun MenuScreen(vm: MainViewModel) {
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
-                    modifier = Modifier.width(330.dp)
+                    modifier = Modifier.width(300.dp)
                 ) {
                     DropdownMenuItem(
                         text = {
