@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,7 +50,8 @@ private fun hasFineLocation(context: Context): Boolean =
 
 /**
  * One-click save. The button sends every vault record that Android can add to the phone's own
- * "add network" dialog in one go (the user confirms once). After that the screen lists the records
+ * "add network" dialog, five networks per dialog (the user confirms each dialog), so all of them
+ * are saved in the phone's Wi-Fi settings > Saved networks. After that the screen lists the records
  * as Saved Wi-Fi (on the phone), Unsaved Wi-Fi and Unrecognized Wi-Fi. Saved networks can be
  * connected, reconnected and disconnected from here; Forget opens Wi-Fi settings, because Android
  * does not let apps forget a saved network.
@@ -159,20 +161,25 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     }
 
     /**
-     * "Save all Wi-Fi": every network goes to Android in ONE call as a Wi-Fi network suggestion, so
-     * all of them are saved with one tap (the add-network dialog accepts only five). The phone then
-     * joins those networks on its own when they are in range. When Android refuses the suggestions
-     * (for example Wi-Fi control is turned off for this app), the old way runs instead: Android's
-     * add-network dialog, five networks per dialog.
+     * "Save all Wi-Fi": Android only lets an app add networks to the phone's own Saved Wi-Fi list
+     * through its add-network dialog, and that dialog accepts at most five networks at a time.
+     * So Save all opens Android's dialog again and again in groups of five, one after the other;
+     * every group the user confirms is saved in Wi-Fi settings > Saved networks. Android 10 has no
+     * add-network dialog, so there the networks are added as Wi-Fi Vault suggestions instead
+     * (Android 10 does not show those in Saved Wi-Fi).
      */
     fun saveAll(plans: List<WifiConnectPlan>) {
         if (running) return
         if (plans.isEmpty()) return
-        val code = WifiConnector.addSuggestions(context, plans)
-        if (PhoneSave.suggestionsSaved(code)) {
-            vm.markPhoneSaved(plans.map { it.ssid })
-            status = "Saved all ${plans.size} network(s) on the phone. Android may ask you once to " +
-                "allow Wi-Fi Vault to suggest networks: tap Allow."
+        if (Build.VERSION.SDK_INT < 30) {
+            val code = WifiConnector.addSuggestions(context, plans)
+            if (PhoneSave.suggestionsSaved(code)) {
+                vm.markPhoneSaved(plans.map { it.ssid })
+                status = "Android 10 cannot add networks to Saved Wi-Fi. Added all ${plans.size} " +
+                    "network(s) as Wi-Fi Vault suggestions instead."
+            } else {
+                status = "Android 10 cannot add networks to Saved Wi-Fi. Add them in Wi-Fi settings."
+            }
             return
         }
         val batches = PhoneSave.batches(plans)
@@ -206,11 +213,11 @@ fun PhoneSaveScreen(vm: MainViewModel) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Save every Wi-Fi record from the app on your phone with one tap. Android stores " +
-                            "all of them at once as network suggestions, and the phone joins them on its own " +
-                            "when they are in range. The first time, Android asks you once to allow Wi-Fi " +
-                            "Vault to suggest networks. If Android does not allow that, Wi-Fi Vault falls " +
-                            "back to Android's add-network dialog, five networks per dialog.",
+                        "Save every Wi-Fi record from the app into your phone's own Saved Wi-Fi list. " +
+                            "Android's add-network dialog accepts at most five networks at a time, so Save " +
+                            "all opens it in groups of five, one after the other: confirm each dialog and " +
+                            "all networks are saved in Wi-Fi settings > Saved networks. Keep the app open " +
+                            "until the last dialog is done.",
                         style = MaterialTheme.typography.bodySmall
                     )
                     Button(
@@ -259,11 +266,11 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                     }
                     Text(
                         "Android does not let apps read every Wi-Fi saved on the phone, so Saved Wi-Fi here " +
-                            "means networks this app saved or suggested on the phone. Connect and Reconnect use " +
-                            "Android's network request: the phone stays on that Wi-Fi while Wi-Fi Vault asks " +
-                            "for it, and lets go when you disconnect or leave the app. Wi-Fi Vault's own " +
-                            "suggested networks can be forgotten here; a network you added in Wi-Fi settings " +
-                            "must be forgotten there, because Android does not let apps forget a saved network.",
+                            "means networks this app saved on the phone through Android's add-network dialog. " +
+                            "Connect and Reconnect use Android's network request: the phone stays on that Wi-Fi " +
+                            "while Wi-Fi Vault asks for it, and lets go when you disconnect or leave the app. " +
+                            "Android does not let apps forget a saved network, so Forget opens Wi-Fi settings: " +
+                            "tap the network there, tap Forget, come back here, then tap \"I forgot it\".",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -343,10 +350,8 @@ fun PhoneSaveScreen(vm: MainViewModel) {
             title = { Text("Forget ${target.ssid}?") },
             text = {
                                     Text(
-                    "If Wi-Fi Vault suggested this network, \"I forgot it\" removes it from the app. " +
-                        "If you added it in Wi-Fi settings, Android does not let apps forget it: tap " +
-                        "\"Open Wi-Fi settings\", tap ${target.ssid}, tap Forget, come back here, then " +
-                        "tap \"I forgot it\"."
+                    "Android does not let apps forget a saved network: tap \"Open Wi-Fi settings\", " +
+                        "tap ${target.ssid}, tap Forget, come back here, then tap \"I forgot it\"."
                 )
             },
             confirmButton = {
