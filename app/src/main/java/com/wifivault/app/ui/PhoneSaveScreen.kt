@@ -79,6 +79,14 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     var running by remember { mutableStateOf(false) }
     var runTotal by remember { mutableStateOf(0) }
     var runDone by remember { mutableStateOf(0) }
+    // Counts every "open the next Android dialog" request. The dialog opener waits on this count,
+    // not on toLaunch, so clearing toLaunch cannot cancel the launch.
+    var launchSeq by remember { mutableStateOf(0) }
+
+    fun launchNext(batch: List<WifiConnectPlan>) {
+        toLaunch = batch
+        launchSeq += 1
+    }
 
     fun refreshPhoneSsid() {
         phoneSsid = if (hasFineLocation(context)) vm.phoneLink.currentSsid() else ""
@@ -97,7 +105,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
             val rest = queue
             if (rest.isNotEmpty()) {
                 // Android accepts at most five networks in one dialog: open the next one.
-                toLaunch = rest.first()
+                launchNext(rest.first())
                 queue = rest.drop(1)
                 status = "Saved $runDone of $runTotal network(s) so far..."
             } else {
@@ -124,12 +132,12 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     }
 
     // Opens the next group of a save run in Android's add-network dialog.
-    LaunchedEffect(toLaunch) {
+    LaunchedEffect(launchSeq) {
         val batch = toLaunch ?: return@LaunchedEffect
-        toLaunch = null
         // Give the previous Android dialog time to close before opening the next one.
         delay(350)
         val (intent, problem) = WifiConnector.addNetworksIntent(batch)
+        toLaunch = null
         if (intent == null) {
             queue = emptyList()
             running = false
@@ -191,7 +199,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
         queue = batches.drop(1)
         running = true
         status = ""
-        toLaunch = batches.first()
+        launchNext(batches.first())
     }
 
     /** "Save on phone" on one row: Android's own add-network dialog for that one network. */
@@ -202,7 +210,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
         queue = emptyList()
         running = true
         status = ""
-        toLaunch = listOf(plan)
+        launchNext(listOf(plan))
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
