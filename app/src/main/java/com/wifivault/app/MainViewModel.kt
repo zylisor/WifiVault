@@ -240,16 +240,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // Builds up to 2.9 showed "Sakib" as the default profile name on every phone. Remove
-        // that old default once, so each phone shows its own name (device name or the typed name).
-        if (!prefs.getBoolean("profile_name_reset_v210", false)) {
-            val stored = prefs.getString("profile_name", null)
-            if (stored != null && stored.trim() == "Sakib") {
-                prefs.edit().remove("profile_name").apply()
-                _profileName.value = deviceDefaultName()
-            }
-            prefs.edit().putBoolean("profile_name_reset_v210", true).apply()
-        }
         // With the merge setting on, notes that already match are merged once at start-up.
         if (_mergeByNamePassword.value && VaultLogic.mergeSaved(loaded) > 0) {
             _records.value = loaded
@@ -351,9 +341,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         return Build.MODEL?.trim().orEmpty().ifEmpty { "My profile" }
     }
 
-    private val _profileName = MutableStateFlow(
-        prefs.getString("profile_name", null)?.trim()?.takeIf { it.isNotEmpty() } ?: deviceDefaultName()
-    )
+    /**
+     * The saved profile name, or the phone's own name when there is none. Builds up to 2.9
+     * showed "Sakib" as the default on every phone, so that old default is removed once here.
+     */
+    private fun loadProfileName(): String {
+        if (!prefs.getBoolean("profile_name_reset_v210", false)) {
+            val stored = prefs.getString("profile_name", null)
+            if (stored != null && stored.trim() == "Sakib") prefs.edit().remove("profile_name").apply()
+            prefs.edit().putBoolean("profile_name_reset_v210", true).apply()
+        }
+        return prefs.getString("profile_name", null)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: deviceDefaultName()
+    }
+
+    private val _profileName = MutableStateFlow(loadProfileName())
     val profileName: StateFlow<String> = _profileName.asStateFlow()
 
     /** The profile photo chosen by the user (a picture URI), or "" when only the initial is shown. */
