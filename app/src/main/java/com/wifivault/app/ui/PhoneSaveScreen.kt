@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -69,14 +70,8 @@ fun PhoneSaveScreen(vm: MainViewModel) {
 
     val buckets = remember(records, savedOnPhone) { PhoneSave.buckets(records, savedOnPhone) }
 
-    // One entry per network name that Android can save, for "Select and save".
-    val candidates = remember(records) {
-        val seen = HashSet<String>()
-        records.mapNotNull { r ->
-            val plan = PhoneSave.plan(r).plan ?: return@mapNotNull null
-            if (seen.add(plan.ssid)) Pair(r, plan) else null
-        }
-    }
+    // "Select and save" shows the very same list as "Save all Wi-Fi" (buckets.plans: the
+    // networks that are not on the phone yet); the user only picks which of them to save.
 
     var status by remember { mutableStateOf("") }
     var hasLocation by remember { mutableStateOf(hasFineLocation(context)) }
@@ -97,6 +92,12 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     // "Select and save": true while the user picks networks, and the picked network names.
     var selecting by remember { mutableStateOf(false) }
     var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    // Back while picking closes the picker instead of leaving the screen.
+    BackHandler(enabled = selecting) {
+        selecting = false
+        picked = emptySet()
+    }
 
     fun launchNext(batch: List<WifiConnectPlan>) {
         toLaunch = batch
@@ -244,10 +245,10 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                     modifier = Modifier.weight(1f)
                 )
                 TextButton(onClick = {
-                    val all = candidates.map { it.second.ssid }.toSet()
+                    val all = buckets.plans.map { it.ssid }.toSet()
                     picked = if (picked.size == all.size) emptySet() else all
                 }) {
-                    Text(if (candidates.isNotEmpty() && picked.size == candidates.size) "Clear all" else "Select all")
+                    Text(if (buckets.plans.isNotEmpty() && picked.size == buckets.plans.size) "Clear all" else "Select all")
                 }
                 TextButton(onClick = { selecting = false; picked = emptySet() }) { Text("Cancel") }
             }
@@ -256,11 +257,10 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(16.dp)
             ) {
-                if (candidates.isEmpty()) {
+                if (buckets.plans.isEmpty()) {
                     item { EmptyLine("No Wi-Fi record can be saved on the phone.") }
                 }
-                items(candidates, key = { "pick-" + it.first.id }) { c ->
-                    val plan = c.second
+                items(buckets.plans, key = { "pick-" + it.ssid }) { plan ->
                     val checked = plan.ssid in picked
                     fun toggle() {
                         picked = if (checked) picked - plan.ssid else picked + plan.ssid
@@ -278,15 +278,17 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                             Checkbox(checked = checked, onCheckedChange = { toggle() })
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (c.first.ssid.isBlank()) "(no name)" else c.first.ssid,
+                                    text = if (plan.ssid.isBlank()) "(no name)" else plan.ssid,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold
                                 )
-                                Text(
-                                    if (c.first.ssid in savedOnPhone) "Already saved on the phone" else "Not saved yet",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (plan.pass.isNotBlank()) {
+                                    Text(
+                                        text = "PASS: ${plan.pass}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -304,7 +306,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                     modifier = Modifier.weight(1f),
                     enabled = picked.isNotEmpty() && !running,
                     onClick = {
-                        val chosen = candidates.filter { it.second.ssid in picked }.map { it.second }
+                        val chosen = buckets.plans.filter { it.ssid in picked }
                         selecting = false
                         picked = emptySet()
                         saveAll(chosen)
@@ -322,7 +324,8 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                     Text(
                         "Save every Wi-Fi record from the app into your phone's own Saved Wi-Fi list. " +
                             "Save all Wi-Fi sends every network that is not on the phone yet; Select and " +
-                            "save lets you pick only the networks you want. Android's add-network dialog " +
+                            "save shows the same list with check boxes, so you can pick only the networks " +
+                            "you want, then saves them the same way. Android's add-network dialog " +
                             "accepts at most five networks at a time, so the app opens it again and again " +
                             "in groups of five: confirm each dialog and all networks are saved in Wi-Fi " +
                             "settings > Saved networks. Keep the app open until the last dialog is done.",
@@ -347,7 +350,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                         }
                         OutlinedButton(
                             modifier = Modifier.weight(1f),
-                            enabled = candidates.isNotEmpty() && !running,
+                            enabled = buckets.plans.isNotEmpty() && !running,
                             onClick = { picked = emptySet(); selecting = true }
                         ) { Text("Select and save") }
                     }
