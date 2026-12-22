@@ -74,7 +74,7 @@ fun MenuScreen(vm: MainViewModel) {
     val reversed = vm.savedSortReversed
     val selecting = vm.homeSelecting
     val selected = vm.homeSelected
-    var menuOpen by remember { mutableStateOf(false) }
+    val menuOpen = vm.homeMenuOpen
     var confirmDelete by remember { mutableStateOf(false) }
 
     // Search first, then the chosen order: the order applies to the list that is shown.
@@ -95,12 +95,12 @@ fun MenuScreen(vm: MainViewModel) {
         ) {
             Box(modifier = Modifier.align(Alignment.CenterStart)) {
                 TextButton(
-                    onClick = { menuOpen = true },
+                    onClick = { vm.openHomeMenu() },
                     contentPadding = PaddingValues(10.dp)
                 ) { HamburgerIcon() }
                 DropdownMenu(
                     expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
+                    onDismissRequest = { vm.closeHomeMenu() },
                     modifier = Modifier.width(244.dp),
                     shape = RoundedCornerShape(18.dp)
                 ) {
@@ -112,10 +112,7 @@ fun MenuScreen(vm: MainViewModel) {
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    menuOpen = false
-                                    vm.screen = Screen.Profile
-                                },
+                                .clickable { vm.openFromPanel(Screen.Profile) },
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                             border = BorderStroke(
@@ -139,15 +136,15 @@ fun MenuScreen(vm: MainViewModel) {
                                 }
                             }
                         }
-                        MenuBox("Saved Wi-Fi") { menuOpen = false; vm.openSaved() }
-                        MenuBox("Scan nearby networks") { menuOpen = false; vm.screen = Screen.Scanner }
-                        MenuBox("QR scanner") { menuOpen = false; vm.screen = Screen.Qr }
-                        MenuBox("Screenshot import") { menuOpen = false; vm.screen = Screen.Ocr }
-                        MenuBox("One-click save") { menuOpen = false; vm.screen = Screen.PhoneSave }
-                        MenuBox("Copy all to note") { menuOpen = false; vm.screen = Screen.CopyAll }
-                        MenuBox("Import from note") { menuOpen = false; vm.screen = Screen.Paste }
-                        MenuBox("Move to a new phone") { menuOpen = false; vm.screen = Screen.Migration }
-                        MenuBox("Settings") { menuOpen = false; vm.screen = Screen.Settings }
+                        MenuBox("Saved Wi-Fi") { vm.openSaved() }
+                        MenuBox("Scan nearby networks") { vm.openFromPanel(Screen.Scanner) }
+                        MenuBox("QR scanner") { vm.openFromPanel(Screen.Qr) }
+                        MenuBox("Screenshot import") { vm.openFromPanel(Screen.Ocr) }
+                        MenuBox("One-click save") { vm.openFromPanel(Screen.PhoneSave) }
+                        MenuBox("Copy all to note") { vm.openFromPanel(Screen.CopyAll) }
+                        MenuBox("Import from note") { vm.openFromPanel(Screen.Paste) }
+                        MenuBox("Move to a new phone") { vm.openFromPanel(Screen.Migration) }
+                        MenuBox("Settings") { vm.openFromPanel(Screen.Settings) }
                     }
                 }
             }
@@ -287,12 +284,13 @@ fun MenuScreen(vm: MainViewModel) {
                 }
             }
 
-            // The small Scan QR code button, at the right bottom.
-            if (!selecting && records.isNotEmpty()) {
+            // The small Scan QR code button, at the right bottom. It is shown even when the
+            // vault is empty, so the first network can be added from here.
+            if (!selecting) {
                 ExtendedFloatingActionButton(
                     text = { Text("Scan QR code", style = MaterialTheme.typography.labelLarge) },
                     icon = {},
-                    onClick = { vm.screen = Screen.Qr },
+                    onClick = { vm.openFromHome(Screen.Qr) },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(16.dp)

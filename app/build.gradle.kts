@@ -22,8 +22,8 @@ android {
         applicationId = "com.wifivault.app"
         minSdk = appMinSdk
         targetSdk = appTargetSdk
-        versionCode = 23
-        versionName = "2.12"
+        versionCode = 24
+        versionName = "2.13"
 
         // CameraX / ML Kit ship a separate native library copy for each phone processor type.
         // Real phones use armeabi-v7a or arm64-v8a; x86 and x86_64 are only for computer

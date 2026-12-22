@@ -212,7 +212,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** The Menu card "Saved Wi-Fi": a fresh visit. */
     fun openSaved() {
         resetSavedView()
-        screen = Screen.Saved
+        openFromPanel(Screen.Saved)
+    }
+
+    /** True while the side panel (hamburger menu) of the Home screen is open. */
+    var homeMenuOpen: Boolean by mutableStateOf(false)
+        private set
+
+    /** True when the open screen was picked in the side panel, so Back opens the panel again. */
+    private var panelOpensBack = false
+
+    /** The three-line menu button on Home: opens the side panel. */
+    fun openHomeMenu() {
+        homeMenuOpen = true
+    }
+
+    fun closeHomeMenu() {
+        homeMenuOpen = false
+    }
+
+    /**
+     * A tab picked in the side panel: the panel closes, and pressing Back on that screen returns
+     * to Home with the panel open again, at the same place.
+     */
+    fun openFromPanel(target: Screen) {
+        homeMenuOpen = false
+        panelOpensBack = true
+        screen = target
+    }
+
+    /** Opens a screen that was not picked in the panel (the Scan QR code button): Back returns to Home with the panel closed. */
+    fun openFromHome(target: Screen) {
+        panelOpensBack = false
+        screen = target
     }
 
     private val _bulk = MutableStateFlow(BulkState())
@@ -266,6 +298,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             screen = Screen.Saved
         } else {
             screen = Screen.Menu
+            // A tab opened from the side panel goes back to Home with the panel still open.
+            if (panelOpensBack) {
+                panelOpensBack = false
+                homeMenuOpen = true
+            }
         }
     }
 
@@ -275,6 +312,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Opens a record from the Home list; Back from the record returns to Home. */
     fun openDetailFromHome(id: String) {
         detailFromHome = true
+        panelOpensBack = false
         savedPosition = null
         screen = Screen.Detail(id)
     }
