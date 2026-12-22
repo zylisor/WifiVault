@@ -269,6 +269,7 @@ fun MenuScreen(vm: MainViewModel) {
                 }
             } else {
                 LazyColumn(
+                    state = vm.homeListState,
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                     contentPadding = PaddingValues(

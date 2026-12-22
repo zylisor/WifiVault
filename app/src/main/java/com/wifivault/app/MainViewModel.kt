@@ -3,7 +3,9 @@ package com.wifivault.app
 import android.app.Application
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
+import android.provider.Settings
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +41,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
-
-/** The name shown on the profile and in the home menu until the user changes it. */
-private const val DEFAULT_PROFILE_NAME = "Sakib"
 
 sealed class Screen {
     data object Menu : Screen()
@@ -124,6 +123,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * record and pressing Back returns to exactly the same place in the list.
      */
     val savedListState = LazyListState()
+
+    /**
+     * The scroll position of the Home list. It lives here, not in the screen, so opening a record
+     * and pressing Back returns to the same place in the list instead of jumping to the top.
+     */
+    val homeListState = LazyListState()
 
     /**
      * The search text and the Favorites-only filter of the Saved Wi-Fi list. They live here, like the
@@ -235,6 +240,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // Builds up to 2.9 showed "Sakib" as the default profile name on every phone. Remove
+        // that old default once, so each phone shows its own name (device name or the typed name).
+        if (!prefs.getBoolean("profile_name_reset_v210", false)) {
+            val stored = prefs.getString("profile_name", null)
+            if (stored != null && stored.trim() == "Sakib") {
+                prefs.edit().remove("profile_name").apply()
+                _profileName.value = deviceDefaultName()
+            }
+            prefs.edit().putBoolean("profile_name_reset_v210", true).apply()
+        }
         // With the merge setting on, notes that already match are merged once at start-up.
         if (_mergeByNamePassword.value && VaultLogic.mergeSaved(loaded) > 0) {
             _records.value = loaded
@@ -324,7 +339,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The name on the profile and in the home menu. */
-    private val _profileName = MutableStateFlow(prefs.getString("profile_name", DEFAULT_PROFILE_NAME) ?: DEFAULT_PROFILE_NAME)
+    /** The phone's own name (Settings > About phone), used until the user types a name. */
+    private fun deviceDefaultName(): String {
+        val fromSettings = try {
+            Settings.Global.getString(appContext.contentResolver, Settings.Global.DEVICE_NAME)
+        } catch (e: Exception) {
+            null
+        }
+        val name = fromSettings?.trim().orEmpty()
+        if (name.isNotEmpty()) return name
+        return Build.MODEL?.trim().orEmpty().ifEmpty { "My profile" }
+    }
+
+    private val _profileName = MutableStateFlow(
+        prefs.getString("profile_name", null)?.trim()?.takeIf { it.isNotEmpty() } ?: deviceDefaultName()
+    )
     val profileName: StateFlow<String> = _profileName.asStateFlow()
 
     /** The profile photo chosen by the user (a picture URI), or "" when only the initial is shown. */
@@ -336,7 +365,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val hidePasswords: StateFlow<Boolean> = _hidePasswords.asStateFlow()
 
     fun setProfileName(value: String) {
-        val name = value.trim().ifEmpty { DEFAULT_PROFILE_NAME }
+        val name = value.trim().ifEmpty { deviceDefaultName() }
         _profileName.value = name
         prefs.edit().putString("profile_name", name).apply()
     }

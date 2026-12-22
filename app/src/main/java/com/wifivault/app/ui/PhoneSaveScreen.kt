@@ -9,6 +9,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -32,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -66,6 +69,15 @@ fun PhoneSaveScreen(vm: MainViewModel) {
 
     val buckets = remember(records, savedOnPhone) { PhoneSave.buckets(records, savedOnPhone) }
 
+    // One entry per network name that Android can save, for "Select and save".
+    val candidates = remember(records) {
+        val seen = HashSet<String>()
+        records.mapNotNull { r ->
+            val plan = PhoneSave.plan(r).plan ?: return@mapNotNull null
+            if (seen.add(plan.ssid)) Pair(r, plan) else null
+        }
+    }
+
     var status by remember { mutableStateOf("") }
     var hasLocation by remember { mutableStateOf(hasFineLocation(context)) }
     var phoneSsid by remember { mutableStateOf("") }
@@ -82,6 +94,9 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     // Counts every "open the next Android dialog" request. The dialog opener waits on this count,
     // not on toLaunch, so clearing toLaunch cannot cancel the launch.
     var launchSeq by remember { mutableStateOf(0) }
+    // "Select and save": true while the user picks networks, and the picked network names.
+    var selecting by remember { mutableStateOf(false) }
+    var picked by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     fun launchNext(batch: List<WifiConnectPlan>) {
         toLaunch = batch
@@ -216,6 +231,87 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     Column(modifier = Modifier.fillMaxSize()) {
         Header("One-Click Save") { vm.goBack() }
 
+        if (selecting) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${picked.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = {
+                    val all = candidates.map { it.second.ssid }.toSet()
+                    picked = if (picked.size == all.size) emptySet() else all
+                }) {
+                    Text(if (candidates.isNotEmpty() && picked.size == candidates.size) "Clear all" else "Select all")
+                }
+                TextButton(onClick = { selecting = false; picked = emptySet() }) { Text("Cancel") }
+            }
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(16.dp)
+            ) {
+                if (candidates.isEmpty()) {
+                    item { EmptyLine("No Wi-Fi record can be saved on the phone.") }
+                }
+                items(candidates, key = { "pick-" + it.first.id }) { c ->
+                    val plan = c.second
+                    val checked = plan.ssid in picked
+                    fun toggle() {
+                        picked = if (checked) picked - plan.ssid else picked + plan.ssid
+                    }
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .vaultCardBorder()
+                            .clickable { toggle() }
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = checked, onCheckedChange = { toggle() })
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (c.first.ssid.isBlank()) "(no name)" else c.first.ssid,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    if (c.first.ssid in savedOnPhone) "Already saved on the phone" else "Not saved yet",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    modifier = Modifier.weight(1f),
+                    onClick = { selecting = false; picked = emptySet() }
+                ) { Text("Cancel") }
+                Button(
+                    modifier = Modifier.weight(1f),
+                    enabled = picked.isNotEmpty() && !running,
+                    onClick = {
+                        val chosen = candidates.filter { it.second.ssid in picked }.map { it.second }
+                        selecting = false
+                        picked = emptySet()
+                        saveAll(chosen)
+                    }
+                ) { Text("Save selected (${picked.size})") }
+            }
+        } else {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -225,24 +321,35 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         "Save every Wi-Fi record from the app into your phone's own Saved Wi-Fi list. " +
-                            "Android's add-network dialog accepts at most five networks at a time, so Save " +
-                            "all opens it in groups of five, one after the other: confirm each dialog and " +
-                            "all networks are saved in Wi-Fi settings > Saved networks. Keep the app open " +
-                            "until the last dialog is done.",
+                            "Save all Wi-Fi sends every network that is not on the phone yet; Select and " +
+                            "save lets you pick only the networks you want. Android's add-network dialog " +
+                            "accepts at most five networks at a time, so the app opens it again and again " +
+                            "in groups of five: confirm each dialog and all networks are saved in Wi-Fi " +
+                            "settings > Saved networks. Keep the app open until the last dialog is done.",
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Button(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = buckets.plans.isNotEmpty() && !running,
-                        onClick = { saveAll(buckets.plans) }
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            when {
-                                running -> "Saving..."
-                                buckets.plans.isEmpty() -> "Save all Wi-Fi"
-                                else -> "Save all Wi-Fi (${buckets.plans.size})"
-                            }
-                        )
+                        Button(
+                            modifier = Modifier.weight(1f),
+                            enabled = buckets.plans.isNotEmpty() && !running,
+                            onClick = { saveAll(buckets.plans) }
+                        ) {
+                            Text(
+                                when {
+                                    running -> "Saving..."
+                                    buckets.plans.isEmpty() -> "Save all Wi-Fi"
+                                    else -> "Save all Wi-Fi (${buckets.plans.size})"
+                                }
+                            )
+                        }
+                        OutlinedButton(
+                            modifier = Modifier.weight(1f),
+                            enabled = candidates.isNotEmpty() && !running,
+                            onClick = { picked = emptySet(); selecting = true }
+                        ) { Text("Select and save") }
                     }
                     if (records.isEmpty()) {
                         Text(
@@ -289,7 +396,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
 
             item { SectionTitle("Saved Wi-Fi (${buckets.saved.size})") }
             if (buckets.saved.isEmpty()) {
-                item { EmptyLine("Nothing saved on the phone yet. Press \"Save all Wi-Fi\".") }
+                item { EmptyLine("Nothing saved on the phone yet. Press \"Save all Wi-Fi\" or \"Select and save\".") }
             } else {
                 items(buckets.saved, key = { "saved-" + it.id }) { r ->
                     val plan = PhoneSave.plan(r).plan
@@ -351,6 +458,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
                     }
                 }
             }
+        }
         }
     }
 

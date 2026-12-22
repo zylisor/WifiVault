@@ -170,7 +170,8 @@ fun ProfileScreen(vm: MainViewModel) {
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        "Photo: pick any picture from your phone. Without a photo, the first " +
+                        "The name of your phone is used until you type your own name here. " +
+                            "Photo: pick any picture from your phone. Without a photo, the first " +
                             "letter of your name is shown.",
                         style = MaterialTheme.typography.bodySmall
                     )
