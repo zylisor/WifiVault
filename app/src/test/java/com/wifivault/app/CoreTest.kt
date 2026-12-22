@@ -11,6 +11,7 @@ import com.wifivault.app.core.NoteSync
 import com.wifivault.app.core.PhoneSave
 import com.wifivault.app.core.SaveResult
 import com.wifivault.app.core.SavedSort
+import com.wifivault.app.core.ScreenshotDate
 import com.wifivault.app.core.Sources
 import com.wifivault.app.core.VaultLogic
 import com.wifivault.app.core.WifiConnect
@@ -2766,5 +2767,89 @@ class CoreTest {
             "https://github.com/zylisor/WifiVault/releases/latest/download/app-debug.apk",
             UpdateManager.APK_URL
         )
+    }
+
+    // ---------- newer screenshot updates the password (2.11) ----------
+
+    @Test
+    fun screenshotDate_readsTheDateFromTheFileName() {
+        val a = ScreenshotDate.fromName("Screenshot_2025-03-15-10-20-30.png")
+        val b = ScreenshotDate.fromName("Screenshot_2026-01-02-08-00-00.png")
+        assertTrue(a > 0L)
+        assertTrue(b > a)
+        assertEquals(
+            ScreenshotDate.fromName("Screenshot_20250315_102030.jpg"),
+            ScreenshotDate.fromName("Screenshot_2025-03-15-10-20-30.jpg")
+        )
+        assertEquals(0L, ScreenshotDate.fromName("photo.png"))
+        assertEquals(0L, ScreenshotDate.fromName(""))
+        // An impossible date is not used.
+        assertEquals(0L, ScreenshotDate.fromName("Screenshot_2025-13-40-10-20-30.png"))
+    }
+
+    @Test
+    fun screenshotImport_newerScreenshotUpdatesThePasswordOfTheSameWifi() {
+        val old = WifiRecord(ssid = "Home", pass = "oldpass123", source = Sources.OCR)
+        val list = mutableListOf(old)
+        val newer = WifiRecord(ssid = "home", pass = "newpass456", source = Sources.OCR)
+        val result = VaultLogic.importFromScreenshots(list, listOf(newer), fillMissingWps = true)
+        assertEquals(0, result.added)
+        assertEquals(1, result.updated)
+        assertEquals(1, list.size)
+        assertEquals(old.id, list[0].id)
+        assertEquals("newpass456", list[0].pass)
+        assertEquals("home", list[0].ssid)
+    }
+
+    @Test
+    fun screenshotImport_aBlankOrNotFoundValueNeverErasesTheOldOne() {
+        val old = WifiRecord(
+            ssid = "Home", pass = "oldpass123", wps = "12345678", mac = "AA:BB:CC:DD:EE:FF",
+            source = Sources.OCR
+        )
+        val list = mutableListOf(old)
+        val newer = WifiRecord(ssid = "Home", pass = "", wps = "Not found", mac = "", source = Sources.OCR)
+        VaultLogic.importFromScreenshots(list, listOf(newer), fillMissingWps = true)
+        assertEquals(1, list.size)
+        assertEquals("oldpass123", list[0].pass)
+        assertEquals("12345678", list[0].wps)
+        assertEquals("AA:BB:CC:DD:EE:FF", list[0].mac)
+    }
+
+    @Test
+    fun screenshotImport_twoDifferentMacesStayTwoRecords() {
+        val old = WifiRecord(ssid = "Home", pass = "oldpass123", mac = "AA:BB:CC:DD:EE:01", source = Sources.OCR)
+        val list = mutableListOf(old)
+        val other = WifiRecord(ssid = "Home", pass = "otherpass1", mac = "AA:BB:CC:DD:EE:02", source = Sources.OCR)
+        val result = VaultLogic.importFromScreenshots(list, listOf(other), fillMissingWps = true)
+        assertEquals(1, result.added)
+        assertEquals(2, list.size)
+        assertEquals("oldpass123", list[0].pass)
+    }
+
+    @Test
+    fun screenshotImport_oldestFirstThenNewestGivesTheNewestPassword() {
+        val list = mutableListOf<WifiRecord>()
+        // The two screenshots are read in date order: the older one first, the newer one last.
+        val older = WifiRecord(ssid = "Home", pass = "passold11", source = Sources.OCR)
+        val newer = WifiRecord(ssid = "Home", pass = "passnew22", source = Sources.OCR)
+        VaultLogic.importFromScreenshots(list, listOf(older, newer), fillMissingWps = true)
+        assertEquals(1, list.size)
+        assertEquals("passnew22", list[0].pass)
+    }
+
+    @Test
+    fun screenshotImport_sameMacUpdatesEvenWhenTheNameChanged() {
+        val old = WifiRecord(
+            ssid = "Old Name", pass = "oldpass123", mac = "AA:BB:CC:DD:EE:FF", source = Sources.OCR
+        )
+        val list = mutableListOf(old)
+        val newer = WifiRecord(
+            ssid = "New Name", pass = "newpass456", mac = "aa-bb-cc-dd-ee-ff", source = Sources.OCR
+        )
+        VaultLogic.importFromScreenshots(list, listOf(newer), fillMissingWps = true)
+        assertEquals(1, list.size)
+        assertEquals("New Name", list[0].ssid)
+        assertEquals("newpass456", list[0].pass)
     }
 }

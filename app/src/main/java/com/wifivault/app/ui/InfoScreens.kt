@@ -258,7 +258,7 @@ fun SettingsScreen(vm: MainViewModel) {
             ) { confirmDelete = true }
 
             Text(
-                "Wi-Fi Vault 2.10 · internet only for app updates · no ads · no tracking",
+                "Wi-Fi Vault 2.11 · internet only for app updates · no ads · no tracking",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

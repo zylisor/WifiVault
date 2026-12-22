@@ -27,10 +27,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -46,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
@@ -102,58 +101,54 @@ fun MenuScreen(vm: MainViewModel) {
                 DropdownMenu(
                     expanded = menuOpen,
                     onDismissRequest = { menuOpen = false },
-                    modifier = Modifier.width(290.dp)
+                    modifier = Modifier.width(244.dp),
+                    shape = RoundedCornerShape(18.dp)
                 ) {
-                    DropdownMenuItem(
-                        text = {
-                            Column {
-                                Text(name, style = MaterialTheme.typography.titleMedium)
-                                Text("View profile", style = MaterialTheme.typography.bodySmall)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    menuOpen = false
+                                    vm.screen = Screen.Profile
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ProfileAvatar(name = name, photoUri = "", size = 34.dp)
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        name,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1
+                                    )
+                                    Text("View profile", style = MaterialTheme.typography.bodySmall)
+                                }
                             }
-                        },
-                        leadingIcon = { ProfileAvatar(name = name, photoUri = "", size = 40.dp) },
-                        onClick = {
-                            menuOpen = false
-                            vm.screen = Screen.Profile
                         }
-                    )
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text("Saved Wi-Fi") },
-                        onClick = { menuOpen = false; vm.openSaved() }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Scan nearby networks") },
-                        onClick = { menuOpen = false; vm.screen = Screen.Scanner }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("QR scanner") },
-                        onClick = { menuOpen = false; vm.screen = Screen.Qr }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Screenshot import") },
-                        onClick = { menuOpen = false; vm.screen = Screen.Ocr }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("One-click save") },
-                        onClick = { menuOpen = false; vm.screen = Screen.PhoneSave }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Copy all to note") },
-                        onClick = { menuOpen = false; vm.screen = Screen.CopyAll }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Import from note") },
-                        onClick = { menuOpen = false; vm.screen = Screen.Paste }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Move to a new phone") },
-                        onClick = { menuOpen = false; vm.screen = Screen.Migration }
-                    )
-                    DropdownMenuItem(
-                        text = { Text("Settings") },
-                        onClick = { menuOpen = false; vm.screen = Screen.Settings }
-                    )
+                        MenuBox("Saved Wi-Fi") { menuOpen = false; vm.openSaved() }
+                        MenuBox("Scan nearby networks") { menuOpen = false; vm.screen = Screen.Scanner }
+                        MenuBox("QR scanner") { menuOpen = false; vm.screen = Screen.Qr }
+                        MenuBox("Screenshot import") { menuOpen = false; vm.screen = Screen.Ocr }
+                        MenuBox("One-click save") { menuOpen = false; vm.screen = Screen.PhoneSave }
+                        MenuBox("Copy all to note") { menuOpen = false; vm.screen = Screen.CopyAll }
+                        MenuBox("Import from note") { menuOpen = false; vm.screen = Screen.Paste }
+                        MenuBox("Move to a new phone") { menuOpen = false; vm.screen = Screen.Migration }
+                        MenuBox("Settings") { menuOpen = false; vm.screen = Screen.Settings }
+                    }
                 }
             }
             Row(
@@ -367,6 +362,26 @@ fun MenuScreen(vm: MainViewModel) {
             dismissButton = {
                 TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
             }
+        )
+    }
+}
+
+/** One entry of the side panel: its own small rounded box, so every entry is separate. */
+@Composable
+private fun MenuBox(text: String, onClick: () -> Unit) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
         )
     }
 }

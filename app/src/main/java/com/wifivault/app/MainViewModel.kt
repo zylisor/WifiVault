@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.compose.foundation.lazy.LazyListState
@@ -19,6 +20,7 @@ import com.wifivault.app.core.NoteParser
 import com.wifivault.app.core.PhoneSave
 import com.wifivault.app.core.SaveResult
 import com.wifivault.app.core.SavedSort
+import com.wifivault.app.core.ScreenshotDate
 import com.wifivault.app.core.UpdateInfo
 import com.wifivault.app.core.VaultLogic
 import com.wifivault.app.core.WifiRecord
@@ -445,13 +447,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /* ---------------- records ---------------- */
 
-    /** Adds records using the strict duplicate rule. Returns (new, updated). */
-    fun addIncoming(incoming: List<WifiRecord>, persistNow: Boolean = true): Pair<Int, Int> {
+    /**
+     * Adds records using the strict duplicate rule. Returns (new, updated). With [fromScreenshot]
+     * on, a record of a Wi-Fi that is already saved updates that record with the screenshot's
+     * values (the newer screenshot gives the newest password).
+     */
+    fun addIncoming(
+        incoming: List<WifiRecord>,
+        persistNow: Boolean = true,
+        fromScreenshot: Boolean = false
+    ): Pair<Int, Int> {
         val fill = _fillMissingWps.value
         val merge = _mergeByNamePassword.value
         val result = synchronized(lock) {
             val working = _records.value.toMutableList()
-            val r = VaultLogic.importInto(working, incoming, fill, merge)
+            val r = if (fromScreenshot) {
+                VaultLogic.importFromScreenshots(working, incoming, fill, merge)
+            } else {
+                VaultLogic.importInto(working, incoming, fill, merge)
+            }
             _records.value = working
             Pair(r.added, r.updated)
         }
@@ -725,19 +739,54 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Processes the images strictly one after another: read, parse, save. */
+    /**
+     * The date of a screenshot: the date written in its file name, otherwise the picture's own
+     * modified date from Android. 0 when no date is known.
+     */
+    private fun imageDate(uri: Uri, name: String): Long {
+        val fromName = ScreenshotDate.fromName(name)
+        if (fromName > 0L) return fromName
+        try {
+            val projection = arrayOf(MediaStore.Images.Media.DATE_MODIFIED)
+            appContext.contentResolver.query(uri, projection, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val value = c.getLong(0)
+                    if (value > 0L) return if (value < 10_000_000_000L) value * 1000L else value
+                }
+            }
+        } catch (e: Exception) {
+            // This provider does not give the date that way; the document check below runs next.
+        }
+        return try {
+            DocumentFile.fromSingleUri(appContext, uri)?.lastModified() ?: 0L
+        } catch (e: Exception) {
+            0L
+        }
+    }
+
+    /**
+     * Processes the images strictly one after another: read, parse, save. The images are read
+     * from the oldest screenshot to the newest, so when the same Wi-Fi is in several screenshots
+     * the newest screenshot gives the newest password.
+     */
     fun startBulk(uris: List<Uri>) {
         if (bulkJob?.isActive == true) return
         bulkJob = viewModelScope.launch(Dispatchers.Default) {
             val reader = ImageReader(appContext)
-            var s = BulkState(total = uris.size, running = true)
+            val items = withContext(Dispatchers.IO) {
+                uris.map {
+                    val n = displayName(it)
+                    Triple(it, n, imageDate(it, n))
+                }
+            }.sortedBy { it.third }
+            var s = BulkState(total = items.size, running = true)
             _bulk.value = s
             try {
-                for ((index, uri) in uris.withIndex()) {
+                for ((index, item) in items.withIndex()) {
+                    val (uri, name, date) = item
                     ensureActive()
                     // Try to keep the picture readable after a restart, so its record can show it.
                     rememberReadPermission(uri)
-                    val name = displayName(uri)
                     try {
                         val result = reader.readWifi(uri)
                         // Only records that hold something count; a picture with none is "No info".
@@ -749,10 +798,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             )
                         } else {
                             // Remember which picture each record came from, for the details screen.
+                            // A known screenshot date becomes the record time.
                             val withImage = usable.map {
-                                it.copy(imageUri = uri.toString(), imageName = name)
+                                it.copy(
+                                    imageUri = uri.toString(),
+                                    imageName = name,
+                                    timestamp = if (date > 0L) date else it.timestamp
+                                )
                             }
-                            val counts = addIncoming(withImage, persistNow = false)
+                            val counts = addIncoming(
+                                withImage,
+                                persistNow = false,
+                                fromScreenshot = true
+                            )
                             s = s.copy(added = s.added + counts.first, updated = s.updated + counts.second)
                         }
                     } catch (e: CancellationException) {

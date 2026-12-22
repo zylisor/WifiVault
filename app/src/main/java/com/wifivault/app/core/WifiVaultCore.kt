@@ -1,5 +1,7 @@
 package com.wifivault.app.core
 
+import java.util.GregorianCalendar
+import java.util.Locale
 import java.util.UUID
 
 /*
@@ -1551,6 +1553,40 @@ object Csv {
 /* Duplicate rule (strict) and merging                                 */
 /* ------------------------------------------------------------------ */
 
+/**
+ * The date a screenshot carries in its file name, such as "Screenshot_2025-03-15-10-20-30.png"
+ * or "Screenshot_20250315_102030.jpg". The screenshots of one import are read from the oldest to
+ * the newest, so when several screenshots show the same Wi-Fi the newest one gives the password.
+ */
+object ScreenshotDate {
+    private val stamp = Regex(
+        "(20\\d{2})[-_.]?(\\d{2})[-_.]?(\\d{2})(?:[_ T-]+|\\s+at\\s+)(\\d{2})[-_.:]?(\\d{2})(?:[-_.:]?(\\d{2}))?"
+    )
+
+    /** The date in the file name in milliseconds, or 0 when the name has no date. */
+    fun fromName(name: String): Long {
+        val m = stamp.find(name) ?: return 0L
+        val year = m.groupValues[1].toInt()
+        val month = m.groupValues[2].toInt()
+        val day = m.groupValues[3].toInt()
+        val hour = m.groupValues[4].toInt()
+        val minute = m.groupValues[5].toInt()
+        val second = m.groupValues[6].toIntOrNull() ?: 0
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) {
+            return 0L
+        }
+        val cal = GregorianCalendar(Locale.US)
+        cal.isLenient = false
+        cal.clear()
+        cal.set(year, month - 1, day, hour, minute, second)
+        return try {
+            cal.timeInMillis
+        } catch (e: Exception) {
+            0L
+        }
+    }
+}
+
 data class ImportResult(val added: Int, val updated: Int, val found: Int)
 
 object VaultLogic {
@@ -1784,6 +1820,78 @@ object VaultLogic {
         for (r in incoming) {
             if (r.isEmpty) continue
             if (addOrMerge(list, r, fillMissingWps, mergeByNameAndPassword)) updated++ else added++
+        }
+        return ImportResult(added, updated, incoming.size)
+    }
+
+    /**
+     * True when [a] and [b] are the same Wi-Fi for a newer screenshot: the same real MAC
+     * address, or (without two different real MACs) the same network name, trimmed and in any
+     * letter case. Two different real MACs are two different access points.
+     */
+    fun sameWifi(a: WifiRecord, b: WifiRecord): Boolean {
+        val aMac = Fields.normalizeMac(a.mac)
+        val bMac = Fields.normalizeMac(b.mac)
+        if (aMac.isNotEmpty() && bMac.isNotEmpty()) return aMac == bMac
+        return real(a.ssid) && real(b.ssid) &&
+            a.ssid.trim().equals(b.ssid.trim(), ignoreCase = true)
+    }
+
+    /**
+     * A newer screenshot of a Wi-Fi that is already saved updates the saved record: the password,
+     * WPS PIN, MAC, name and picture it shows replace the old ones, because a newer screenshot
+     * carries the newest password. A blank ("Not found") value in the newer screenshot never
+     * erases a value that is already there. The saved id, favorite flag and source list stay.
+     */
+    fun updateFromNewer(old: WifiRecord, incoming: WifiRecord): WifiRecord {
+        val ssid = if (real(incoming.ssid)) incoming.ssid else old.ssid
+        val pass = if (real(incoming.pass)) incoming.pass else old.pass
+        val wps = if (real(incoming.wps)) incoming.wps else old.wps
+        val mac = Fields.normalizeMac(incoming.mac).ifEmpty { old.mac }
+        val macShown = Fields.normalizeMac(mac).ifEmpty { mac }
+        val wpsShown = pinOf(wps).ifEmpty { wps }
+        val notes = if (NoteSync.hasLabelLines(incoming.notes)) {
+            NoteSync.apply(incoming.notes, ssid, pass, wpsShown, macShown)
+        } else {
+            NoteSync.apply(mergeNotes(old.notes, incoming.notes), ssid, pass, wpsShown, macShown)
+        }
+        return old.copy(
+            ssid = ssid,
+            pass = pass,
+            wps = wps,
+            mac = mac,
+            source = appendSource(old.source, incoming.source),
+            timestamp = maxOf(old.timestamp, incoming.timestamp),
+            notes = notes,
+            imageUri = incoming.imageUri.ifBlank { old.imageUri },
+            imageName = incoming.imageName.ifBlank { old.imageName }
+        )
+    }
+
+    /**
+     * Adds records read from screenshots. A record whose Wi-Fi is already saved (same name or
+     * same MAC, see [sameWifi]) updates that record with the newer screenshot's values. Every
+     * other record goes through the normal duplicate rule.
+     */
+    fun importFromScreenshots(
+        list: MutableList<WifiRecord>,
+        incoming: List<WifiRecord>,
+        fillMissingWps: Boolean,
+        mergeByNameAndPassword: Boolean = false
+    ): ImportResult {
+        var added = 0
+        var updated = 0
+        for (r in incoming) {
+            if (r.isEmpty) continue
+            val i = list.indexOfFirst { sameWifi(it, r) }
+            if (i >= 0) {
+                list[i] = updateFromNewer(list[i], r)
+                updated++
+            } else if (addOrMerge(list, r, fillMissingWps, mergeByNameAndPassword)) {
+                updated++
+            } else {
+                added++
+            }
         }
         return ImportResult(added, updated, incoming.size)
     }
