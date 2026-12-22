@@ -43,6 +43,7 @@ import com.wifivault.app.core.WifiConnectPlan
 import com.wifivault.app.core.WifiRecord
 import com.wifivault.app.scan.PhoneLinkState
 import com.wifivault.app.scan.WifiConnector
+import kotlinx.coroutines.delay
 
 private fun hasFineLocation(context: Context): Boolean =
     ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) ==
@@ -126,6 +127,8 @@ fun PhoneSaveScreen(vm: MainViewModel) {
     LaunchedEffect(toLaunch) {
         val batch = toLaunch ?: return@LaunchedEffect
         toLaunch = null
+        // Give the previous Android dialog time to close before opening the next one.
+        delay(350)
         val (intent, problem) = WifiConnector.addNetworksIntent(batch)
         if (intent == null) {
             queue = emptyList()
@@ -174,7 +177,7 @@ fun PhoneSaveScreen(vm: MainViewModel) {
         if (Build.VERSION.SDK_INT < 30) {
             val code = WifiConnector.addSuggestions(context, plans)
             if (PhoneSave.suggestionsSaved(code)) {
-                vm.markPhoneSaved(plans.map { it.ssid })
+                // Suggestions are not saved networks, so these names stay in Unsaved Wi-Fi.
                 status = "Android 10 cannot add networks to Saved Wi-Fi. Added all ${plans.size} " +
                     "network(s) as Wi-Fi Vault suggestions instead."
             } else {

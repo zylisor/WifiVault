@@ -218,6 +218,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         val loaded = store.load().toMutableList()
+        // One-time clean-up for builds 2.7 and older. They handed "Save all Wi-Fi" networks to
+        // Android as Wi-Fi suggestions and remembered them as saved on the phone, but Android
+        // never shows suggestions under Saved networks. Forget those marks once, so "Save all
+        // Wi-Fi" sends every record again through Android's add-network dialog, and remove the
+        // old suggestions so they cannot fight with the real saved networks.
+        if (!prefs.getBoolean("phone_saved_reset_v28", false)) {
+            prefs.edit()
+                .putStringSet("phone_saved_ssids", emptySet())
+                .putBoolean("phone_saved_reset_v28", true)
+                .apply()
+            val oldPlans = loaded.mapNotNull { PhoneSave.plan(it).plan }
+            if (oldPlans.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    WifiConnector.removeSuggestions(appContext, oldPlans)
+                }
+            }
+        }
         // With the merge setting on, notes that already match are merged once at start-up.
         if (_mergeByNamePassword.value && VaultLogic.mergeSaved(loaded) > 0) {
             _records.value = loaded
